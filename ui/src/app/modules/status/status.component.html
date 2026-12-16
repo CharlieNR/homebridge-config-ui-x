@@ -5,6 +5,36 @@
   </div>
   @if (consoleStatus() === 'up' && isAdmin) {
     <div class="col-6 text-end">
+      <div ngbDropdown placement="bottom-end" class="d-inline-block me-2">
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          ngbDropdownToggle
+          [disabled]="reorderMode()"
+          [attr.aria-label]="`${('status.dashboards.switch' | translate)}: ${dashboardName(currentDashboard())}`"
+        >
+          <i class="fas fa-table-columns" aria-hidden="true"></i>
+          <span class="d-none d-sm-inline ms-1">{{ dashboardName(currentDashboard()) }}</span>
+        </button>
+        <div ngbDropdownMenu>
+          <h6 class="dropdown-header">{{ 'status.dashboards.switch' | translate }}</h6>
+          @for (dashboard of dashboards(); track dashboard.id) {
+            <button
+              type="button"
+              ngbDropdownItem
+              [class.active]="dashboard.id === currentDashboard().id"
+              [attr.aria-current]="dashboard.id === currentDashboard().id"
+              (click)="switchDashboard(dashboard.id)"
+            >
+              {{ dashboardName(dashboard) }}
+            </button>
+          }
+          <div class="dropdown-divider"></div>
+          <button type="button" ngbDropdownItem (click)="manageDashboards()">
+            <i class="fas fa-users-gear me-1" aria-hidden="true"></i>{{ 'status.dashboards.manage' | translate }}
+          </button>
+        </div>
+      </div>
       <div class="btn-group" role="group">
         @if (options.draggable!.enabled || page().showWidgetConfigure) {
           <button
