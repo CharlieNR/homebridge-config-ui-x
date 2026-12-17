@@ -8,13 +8,17 @@
  * the icon CSS, the v4 shim layer and dynamically-applied icon classes all keep
  * working — only the font binaries shrink.
  *
- * Runs automatically via the `prebuild` script in `ui/package.json`. It reads
- * the source fonts and writes the subset back to the same files; a fresh
- * `npm install` always restores the full fonts before this runs again.
+ * Runs automatically via the `prebuild` script in `ui/package.json`.
+ * fontawesome-subset reads the fonts from the same folder it writes the subset
+ * to, so a second build would start from the first one's subset and silently
+ * drop any icon added since (a blank box where it should be). The first run
+ * after an install therefore keeps the full fonts in `webfonts/.uix-original`,
+ * and every run puts them back before subsetting. That folder is inside
+ * node_modules, so a reinstall replaces it along with the fonts.
  */
 
 import { statSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -119,6 +123,28 @@ await collectIconNames(uiSrc, icons)
 const names = [...icons].sort()
 
 const fonts = ['fa-solid-900.woff2', 'fa-regular-400.woff2', 'fa-brands-400.woff2']
+
+// The full solid font is over 100 KiB and every subset of it so far is a tenth of that, so this tells an installed
+// font from one an earlier build has already cut down
+const FULL_SOLID_MIN_BYTES = 50 * 1024
+const originalsDir = resolve(faWebfontsDir, '.uix-original')
+const haveOriginals = fonts.every(f => fileSize(resolve(originalsDir, f)) > 0)
+if (!haveOriginals) {
+  if (fileSize(resolve(faWebfontsDir, 'fa-solid-900.woff2')) < FULL_SOLID_MIN_BYTES) {
+    console.warn('[fa-subset] The Font Awesome fonts were already cut down by an earlier build and no full copy was kept, so icons added since will be missing. Reinstall @fortawesome/fontawesome-free in ui/ to fix this for good.')
+  } else {
+    await mkdir(originalsDir, { recursive: true })
+    for (const f of fonts) {
+      await copyFile(resolve(faWebfontsDir, f), resolve(originalsDir, f))
+    }
+  }
+}
+if (fonts.every(f => fileSize(resolve(originalsDir, f)) > 0)) {
+  for (const f of fonts) {
+    await copyFile(resolve(originalsDir, f), resolve(faWebfontsDir, f))
+  }
+}
+
 const before = Object.fromEntries(
   fonts.map(f => [
     f,
