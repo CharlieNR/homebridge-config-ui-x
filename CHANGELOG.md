@@ -18,6 +18,10 @@ All notable changes to `homebridge-config-ui-x` will be documented in this file.
 - feat(accessories): add search, filters, a list view and bulk arranging
 - feat(users): let a user stay signed in until they sign out or the session is revoked
 
+### Other Changes
+
+- fix(build): subset Font Awesome from the full fonts on every build, so a newly used icon is never missing
+
 ### Homebridge Dependencies
 
 - `@homebridge/hap-client` @ `v5.5.0`
