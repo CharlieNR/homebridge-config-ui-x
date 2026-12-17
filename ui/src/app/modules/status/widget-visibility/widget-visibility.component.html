@@ -14,8 +14,8 @@
       <ul class="list-group list-group-box mb-4">
         <li class="list-group-item text-center grey-text">
           <div class="small">
-            <span [innerHTML]="'status.widget.account_1' | translate"></span><br />
-            <span [innerHTML]="'status.widget.account_2' | translate"></span>
+            <span>{{ 'status.dashboards.visibility_note_1' | translate }}</span><br />
+            <span>{{ 'status.dashboards.visibility_note_2' | translate }}</span>
           </div>
         </li>
         @for (widget of availableWidgets(); track widget.component) {

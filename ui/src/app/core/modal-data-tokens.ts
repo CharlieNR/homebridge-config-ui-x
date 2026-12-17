@@ -1,3 +1,5 @@
+import type { IoNamespace } from '@/app/core/communication/ws.service'
+
 import { InjectionToken } from '@angular/core'
 
 import { PluginEditorContext, PluginFundingOption } from '@/app/core/plugins'
@@ -228,6 +230,13 @@ export interface WidgetVisibilityModalData {
 }
 
 export const WIDGET_VISIBILITY_MODAL_DATA = new InjectionToken<WidgetVisibilityModalData>('WidgetVisibilityModalData')
+
+export interface DashboardManagerModalData {
+  /** The page's `status` socket namespace, so the modal shares its connection */
+  io: IoNamespace
+}
+
+export const DASHBOARD_MANAGER_MODAL_DATA = new InjectionToken<DashboardManagerModalData>('DashboardManagerModalData')
 
 // ===== Child Bridges =====
 export interface RestartChildBridgesModalData {

@@ -2,6 +2,22 @@
 
 All notable changes to `homebridge-config-ui-x` will be documented in this file. This project tries to adhere to [Semantic Versioning](http://semver.org/).
 
+## v5.31.0 (Pending Release)
+
+### Highlights
+
+- 🖥️ Admins can make several dashboards, such as one for guests and one for a wall-mounted kiosk, and choose which dashboard each user sees
+
+### UI Changes
+
+- feat(status): let admins make several dashboards and assign one to each user
+
+### Homebridge Dependencies
+
+- `@homebridge/hap-client` @ `v5.5.0`
+- `@homebridge/node-pty-prebuilt-multiarch` @ `v0.15.0`
+- `@homebridge/plugin-ui-utils` @ `v2.3.1`
+
 ## v5.30.2 (2026-11-29)
 
 ### Highlights
