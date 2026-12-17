@@ -221,7 +221,7 @@ describe('StatusGateway (e2e)', () => {
 
     it('gives every user the default dashboard until one is assigned', async () => {
       const result = await statusGateway.getDashboardInit(userClient('guest')) as any
-      expect(result.dashboard).toEqual({ id: 'default', name: '' })
+      expect(result.dashboard).toEqual({ id: 'default', name: '', slug: 'default' })
       expect(result.layout).toEqual(defaultLayout)
     })
 
@@ -235,7 +235,7 @@ describe('StatusGateway (e2e)', () => {
       })).toEqual({ status: 'ok' })
 
       const forKiosk = await statusGateway.getDashboardInit(userClient('kiosk')) as any
-      expect(forKiosk.dashboard).toEqual({ id: kiosk.id, name: 'Kiosk' })
+      expect(forKiosk.dashboard).toEqual({ id: kiosk.id, name: 'Kiosk', slug: 'kiosk' })
       expect(forKiosk.layout).toEqual(kioskLayout)
 
       // Another user, and the default dashboard itself, are untouched
@@ -315,6 +315,122 @@ describe('StatusGateway (e2e)', () => {
       const result = await statusGateway.getDashboardInit(userClient('kiosk')) as any
       expect(result.dashboard.id).toBe('default')
       expect(result.layout).toEqual(defaultLayout)
+    })
+
+    describe('kiosk screens', () => {
+      const kioskOf = async (client: any, slug?: string) => statusGateway.getKioskDashboard(client, slug === undefined
+        ? {}
+        : { slug }) as any
+
+      it('gives each dashboard a kiosk url made from its name, unique and kept when renamed', async () => {
+        const a = await statusGateway.createDashboard(adminClient(), { name: 'Hallway Tablet' }) as any
+        const b = await statusGateway.createDashboard(adminClient(), { name: 'Hallway  tablet!' }) as any
+        const c = await statusGateway.createDashboard(adminClient(), { name: 'Default' }) as any
+        expect(a.slug).toBe('hallway-tablet')
+        expect(b.slug).toBe('hallway-tablet-2')
+        // "default" is the default dashboard's own url
+        expect(c.slug).toBe('default-2')
+
+        await statusGateway.renameDashboard(adminClient(), { id: a.id, name: 'Landing' })
+        expect((await statusGateway.getDashboard(adminClient(), { id: a.id }) as any).slug).toBe('hallway-tablet')
+      })
+
+      it('gives a dashboard saved before kiosk screens existed a url', async () => {
+        await writeFile(dashboardProfilesPath, JSON.stringify({
+          dashboards: [
+            { id: 'old', name: 'Kitchen', layout: kioskLayout },
+          ],
+          assignments: {},
+        }))
+        ;(statusService as any).dashboardProfiles = undefined
+        expect((await statusGateway.getDashboards() as any).dashboards[1].slug).toBe('kitchen')
+      })
+
+      it('opens the user\'s own dashboard without a slug', async () => {
+        const kiosk = await statusGateway.createDashboard(adminClient(), { name: 'Kiosk' }) as any
+        await statusGateway.setDashboardAssignments(adminClient(), {
+          assignments: { kiosk: kiosk.id },
+        })
+        expect((await kioskOf(userClient('kiosk'))).id).toBe(kiosk.id)
+        expect((await kioskOf(userClient('guest'))).id).toBe('default')
+      })
+
+      it('lets a user open their own dashboard and the ones an admin allowed, and nothing else', async () => {
+        const hall = await statusGateway.createDashboard(adminClient(), { name: 'Hall' }) as any
+        const kitchen = await statusGateway.createDashboard(adminClient(), { name: 'Kitchen' }) as any
+        const office = await statusGateway.createDashboard(adminClient(), { name: 'Office' }) as any
+        await statusGateway.setDashboardLayout(adminClient(), { id: kitchen.id, layout: kioskLayout })
+        expect(await statusGateway.setDashboardAssignments(adminClient(), {
+          assignments: { kiosk: hall.id },
+          kioskAccess: {
+            kiosk: [kitchen.id],
+          },
+        })).toEqual({ status: 'ok' })
+
+        expect((await kioskOf(userClient('kiosk'), 'hall')).id).toBe(hall.id)
+        const kitchenView = await kioskOf(userClient('kiosk'), 'kitchen')
+        expect(kitchenView).toMatchObject({ id: kitchen.id, name: 'Kitchen', slug: 'kitchen' })
+        expect(kitchenView.layout).toEqual(kioskLayout)
+
+        // Not allowed and not there read the same
+        const refused = await kioskOf(userClient('kiosk'), office.slug)
+        const missing = await kioskOf(userClient('kiosk'), 'nope')
+        expect(refused).toBeInstanceOf(WsException)
+        expect(missing).toBeInstanceOf(WsException)
+        expect(refused.message).toBe(missing.message)
+
+        // The default dashboard is not everyone's once they have their own
+        expect(await kioskOf(userClient('kiosk'), 'default')).toBeInstanceOf(WsException)
+        expect((await kioskOf(userClient('guest'), 'default')).id).toBe('default')
+      })
+
+      it('lets an admin open any dashboard as a kiosk screen', async () => {
+        const office = await statusGateway.createDashboard(adminClient(), { name: 'Office' }) as any
+        expect((await kioskOf(adminClient(), 'office')).id).toBe(office.id)
+      })
+
+      it('refuses a kiosk screen with no signed-in user', async () => {
+        expect(await statusGateway.getKioskDashboard({}, { slug: 'default' })).toBeInstanceOf(WsException)
+      })
+
+      it('keeps kiosk screens when only assignments are sent, and drops a deleted dashboard from them', async () => {
+        const kitchen = await statusGateway.createDashboard(adminClient(), { name: 'Kitchen' }) as any
+        await statusGateway.setDashboardAssignments(adminClient(), {
+          assignments: {},
+          kioskAccess: {
+            kiosk: [kitchen.id, 'default'],
+          },
+        })
+        await statusGateway.setDashboardAssignments(adminClient(), { assignments: {} })
+        expect((await statusGateway.getDashboards() as any).kioskAccess).toEqual({
+          kiosk: [kitchen.id, 'default'],
+        })
+
+        await statusGateway.deleteDashboard(adminClient(), { id: kitchen.id })
+        expect((await statusGateway.getDashboards() as any).kioskAccess).toEqual({
+          kiosk: ['default'],
+        })
+      })
+
+      it('refuses kiosk screens that name a dashboard that does not exist', async () => {
+        expect(await statusGateway.setDashboardAssignments(adminClient(), {
+          assignments: {},
+          kioskAccess: {
+            kiosk: ['nope'],
+          },
+        }))
+          .toBeInstanceOf(WsException)
+        expect(await statusGateway.setDashboardAssignments(adminClient(), {
+          assignments: {},
+          kioskAccess: { kiosk: 'x' },
+        }))
+          .toBeInstanceOf(WsException)
+      })
+
+      it('does not need an admin to open a kiosk screen', () => {
+        const guards = Reflect.getMetadata('__guards__', StatusGateway.prototype.getKioskDashboard) ?? []
+        expect(guards).not.toContain(WsAdminGuard)
+      })
     })
 
     it.each([

@@ -8,7 +8,14 @@ import { firstValueFrom } from 'rxjs'
 import { ApiService } from '@/app/core/communication/api.service'
 import { ConfirmComponent } from '@/app/core/components/confirm/confirm.component'
 import { CONFIRM_MODAL_DATA, DASHBOARD_MANAGER_MODAL_DATA } from '@/app/core/modal-data-tokens'
-import { DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID } from '@/app/modules/status/dashboards.interfaces'
+import { DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID, kioskPath } from '@/app/modules/status/dashboards.interfaces'
+
+/** Two lists of dashboard ids hold the same ids, in any order (a missing list is an empty one) */
+function sameIds(a: string[] | undefined, b: string[] | undefined): boolean {
+  const left = new Set(a ?? [])
+  const right = new Set(b ?? [])
+  return left.size === right.size && [...left].every(id => right.has(id))
+}
 
 interface DashboardUser {
   username: string
@@ -48,6 +55,9 @@ export class DashboardManagerComponent implements OnInit {
   public readonly users = signal<DashboardUser[]>([])
   public readonly assignments = signal<Record<string, string>>({})
   private readonly savedAssignments = signal<Record<string, string>>({})
+  // username → the other dashboards that user may open as a kiosk screen, besides their own
+  public readonly kioskAccess = signal<Record<string, string[]>>({})
+  private readonly savedKioskAccess = signal<Record<string, string[]>>({})
 
   // Create form: '' as the source means "start with the standard widgets"
   public readonly newName = signal('')
@@ -60,8 +70,11 @@ export class DashboardManagerComponent implements OnInit {
   public readonly assignmentsChanged = computed(() => {
     const current = this.assignments()
     const saved = this.savedAssignments()
+    const access = this.kioskAccess()
+    const savedAccess = this.savedKioskAccess()
     return this.users().some(user =>
-      (current[user.username] ?? DEFAULT_DASHBOARD_ID) !== (saved[user.username] ?? DEFAULT_DASHBOARD_ID),
+      (current[user.username] ?? DEFAULT_DASHBOARD_ID) !== (saved[user.username] ?? DEFAULT_DASHBOARD_ID)
+      || !sameIds(access[user.username], savedAccess[user.username]),
     )
   })
 
@@ -168,6 +181,39 @@ export class DashboardManagerComponent implements OnInit {
     return this.assignments()[username] ?? DEFAULT_DASHBOARD_ID
   }
 
+  /**
+   * Whether a user may open a dashboard as a kiosk screen. Their own dashboard always counts.
+   */
+  public kioskAllowed(username: string, dashboardId: string): boolean {
+    return this.assignmentFor(username) === dashboardId || (this.kioskAccess()[username] ?? []).includes(dashboardId)
+  }
+
+  public toggleKioskAccess(username: string, dashboardId: string): void {
+    this.kioskAccess.update((current) => {
+      const list = current[username] ?? []
+      const next = list.includes(dashboardId)
+        ? list.filter(id => id !== dashboardId)
+        : [...list, dashboardId]
+      return { ...current, [username]: next }
+    })
+  }
+
+  /** The full address a screen opens to show this dashboard, under the UI's own base path */
+  public kioskUrl(dashboard: DashboardSummary): string {
+    return new URL(kioskPath(dashboard.slug).slice(1), document.baseURI).href
+  }
+
+  public async copyKioskUrl(dashboard: DashboardSummary): Promise<void> {
+    const url = this.kioskUrl(dashboard)
+    try {
+      // Missing on plain http other than localhost, which is how most people reach the UI on their network
+      await navigator.clipboard.writeText(url)
+      this.$toastr.success(this.$translate.instant('status.dashboards.kiosk_url_copied'), this.$translate.instant('toast.title_success'))
+    } catch {
+      this.$toastr.info(url, this.$translate.instant('status.dashboards.kiosk_url'))
+    }
+  }
+
   public async saveAssignments(): Promise<void> {
     // Only users who still exist: an assignment left over from a deleted or renamed user is dropped here
     const assignments: Record<string, string> = {}
@@ -177,8 +223,17 @@ export class DashboardManagerComponent implements OnInit {
         assignments[user.username] = id
       }
     }
+    // A user's own dashboard needs no entry: it is always theirs to open
+    const kioskAccess: Record<string, string[]> = {}
+    for (const user of this.users()) {
+      const own = this.assignmentFor(user.username)
+      const list = (this.kioskAccess()[user.username] ?? []).filter(id => id !== own)
+      if (list.length) {
+        kioskAccess[user.username] = list
+      }
+    }
     await this.run(async () => {
-      await firstValueFrom(this.io.request('set-dashboard-assignments', { assignments }))
+      await firstValueFrom(this.io.request('set-dashboard-assignments', { assignments, kioskAccess }))
       this.$toastr.success(this.$translate.instant('status.dashboards.assignments_saved'), this.$translate.instant('toast.title_success'))
     })
   }
@@ -230,6 +285,20 @@ export class DashboardManagerComponent implements OnInit {
     }
     this.savedAssignments.set({ ...overview.assignments })
     this.assignments.set(merged)
+
+    const savedAccess = overview.kioskAccess ?? {}
+    const pendingAccess = resetEdits
+      ? savedAccess
+      : {
+          ...savedAccess,
+          ...this.kioskAccess(),
+        }
+    const mergedAccess: Record<string, string[]> = {}
+    for (const [username, list] of Object.entries(pendingAccess)) {
+      mergedAccess[username] = list.filter(id => ids.has(id))
+    }
+    this.savedKioskAccess.set(structuredClone(savedAccess))
+    this.kioskAccess.set(mergedAccess)
   }
 
   private showError(error: any): void {

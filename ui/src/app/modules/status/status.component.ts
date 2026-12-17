@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, createEnvironmentInjector, DestroyRef, EnvironmentInjector, inject, OnDestroy, OnInit, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop'
+import { Router } from '@angular/router'
 import { NgbDropdown, NgbDropdownItem, NgbDropdownMenu, NgbDropdownToggle } from '@ng-bootstrap/ng-bootstrap/dropdown'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap/modal'
 import { NgbTooltip } from '@ng-bootstrap/ng-bootstrap/tooltip'
@@ -19,10 +20,11 @@ import { SettingsService } from '@/app/core/ui/settings.service'
 import { TerminalNavigationGuardService } from '@/app/core/utilities/terminal-navigation-guard.service'
 import { CreditsComponent } from '@/app/modules/status/credits/credits.component'
 import { DashboardManagerComponent } from '@/app/modules/status/dashboard-manager/dashboard-manager.component'
-import { DashboardRef, DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID } from '@/app/modules/status/dashboards.interfaces'
+import { prepareDashboardWidgets } from '@/app/modules/status/dashboard-widgets'
+import { DashboardRef, DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID, kioskPath } from '@/app/modules/status/dashboards.interfaces'
 import { WidgetControlComponent } from '@/app/modules/status/widget-control/widget-control.component'
 import { WidgetVisibilityComponent, WidgetVisibilityEntry } from '@/app/modules/status/widget-visibility/widget-visibility.component'
-import { AVAILABLE_WIDGETS, WIDGETS_WITH_SETTINGS, WidgetsComponent } from '@/app/modules/status/widgets/widgets.component'
+import { WIDGETS_WITH_SETTINGS, WidgetsComponent } from '@/app/modules/status/widgets/widgets.component'
 import { Widget } from '@/app/modules/status/widgets/widgets.interfaces'
 
 @Component({
@@ -51,6 +53,7 @@ export class StatusComponent implements OnInit, OnDestroy {
   private destroyRef = inject(DestroyRef)
   private injector = inject(EnvironmentInjector)
   private $auth = inject(AuthService)
+  private $router = inject(Router)
   private $modal = inject(NgbModal)
   private $navigationGuard = inject(TerminalNavigationGuardService)
   private $notification = inject(NotificationService)
@@ -325,8 +328,8 @@ export class StatusComponent implements OnInit, OnDestroy {
       this.exitReorderMode(true, false)
     }
     this.io.request('get-dashboard', { id }).subscribe({
-      next: (response: { id: string, name: string, layout: GridsterItemConfig[] }) => {
-        this.currentDashboard.set({ id: response.id, name: response.name })
+      next: (response: { id: string, name: string, slug?: string, layout: GridsterItemConfig[] }) => {
+        this.currentDashboard.set({ id: response.id, name: response.name, slug: response.slug })
         this.applyDashboardLayout(response.layout ?? [])
       },
       error: () => {
@@ -336,6 +339,17 @@ export class StatusComponent implements OnInit, OnDestroy {
         )
       },
     })
+  }
+
+  /**
+   * Show the dashboard on screen as a kiosk screen: full screen, no menus. An admin gets the dashboard they are
+   * looking at; anyone else their own, which is the only one they can see here.
+   */
+  public openKiosk(): void {
+    const slug = this.isAdmin
+      ? this.currentDashboard().slug
+      : undefined
+    void this.$router.navigateByUrl(kioskPath(slug))
   }
 
   public async manageDashboards(): Promise<void> {
@@ -365,7 +379,7 @@ export class StatusComponent implements OnInit, OnDestroy {
     const current = list.find(d => d.id === this.currentDashboard().id)
     if (current) {
       // It may have been renamed
-      this.currentDashboard.set({ id: current.id, name: current.name })
+      this.currentDashboard.set({ id: current.id, name: current.name, slug: current.slug })
     } else {
       // The dashboard on screen was deleted
       this.switchDashboard(DEFAULT_DASHBOARD_ID)
@@ -659,6 +673,7 @@ export class StatusComponent implements OnInit, OnDestroy {
         this.currentDashboard.set({
           id: response?.dashboard?.id ?? DEFAULT_DASHBOARD_ID,
           name: response?.dashboard?.name ?? '',
+          slug: response?.dashboard?.slug,
         })
         this.applyDashboardLayout(response?.layout ?? [])
         if (this.isAdmin) {
@@ -709,39 +724,12 @@ export class StatusComponent implements OnInit, OnDestroy {
       return this.resetLayout()
     }
 
-    let saveNeeded = false
-    this.setLayout(layout.map((item: GridsterItemConfig) => {
-      // Renamed between v4.68.0 and v4.69.0
-      if (item.component === 'HomebridgeStatusWidgetComponent') {
-        item.component = 'UpdateInfoWidgetComponent'
-        saveNeeded = true
-      } else if (item.component === 'ChildBridgeWidgetComponent') {
-        item.component = 'BridgesWidgetComponent'
-        saveNeeded = true
-      }
-
-      // Hide terminal for non-admin users
-      if (item.component === 'TerminalWidgetComponent' && !this.isAdmin) {
-        return null
-      }
-
-      // Hide matter qr code if not supported
-      if (item.component === 'MatterQrcodeWidgetComponent' && !this.isMatterSupported) {
-        return null
-      }
-
-      // Hide items not in the list of available widgets
-      if (!AVAILABLE_WIDGETS.includes(item.component)) {
-        return null
-      }
-
-      // If accessory control is disabled (insecure mode is disabled), hide the accessories widget
-      if (item.component === 'AccessoriesWidgetComponent' && !this.$settings.env.enableAccessories) {
-        return null
-      }
-
-      return item
-    }).filter(Boolean))
+    const { widgets, migrated: saveNeeded } = prepareDashboardWidgets(layout, {
+      isAdmin: !!this.isAdmin,
+      matterSupported: this.isMatterSupported,
+      accessoriesEnabled: !!this.$settings.env.enableAccessories,
+    })
+    this.setLayout(widgets)
 
     if (saveNeeded) {
       void this.gridChangedEvent()

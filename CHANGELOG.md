@@ -7,10 +7,12 @@ All notable changes to `homebridge-config-ui-x` will be documented in this file.
 ### Highlights
 
 - 🖥️ Admins can make several dashboards, such as one for guests and one for a wall-mounted kiosk, and choose which dashboard each user sees
+- 📺 Each dashboard has its own kiosk screen address, so a wall tablet signed in as a user shows that dashboard full screen with no menus
 
 ### UI Changes
 
 - feat(status): let admins make several dashboards and assign one to each user
+- feat(status): add kiosk screens, one address per dashboard
 
 ### Homebridge Dependencies
 

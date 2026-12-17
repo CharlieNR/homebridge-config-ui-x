@@ -11,6 +11,7 @@ import type {
   DashboardProfilesFile,
   DashboardsOverview,
   DashboardSummary,
+  DashboardView,
   HomebridgeStatsResponse,
   HomebridgeStatusUpdate,
 } from './status.interfaces.js'
@@ -48,7 +49,7 @@ import { isNodeMajorSupported } from '../../core/node-version.constants.js'
 import { RE_BETA_DATE, RE_STABLE_DATE, RE_TEST_DATE, RE_TRAILING_DATE } from '../../core/regex.constants.js'
 import { PluginsService } from '../plugins/plugins.service.js'
 import { ServerService } from '../server/server.service.js'
-import { DEFAULT_DASHBOARD_ID, HomebridgeStatus } from './status.interfaces.js'
+import { DEFAULT_DASHBOARD_ID, DEFAULT_DASHBOARD_SLUG, HomebridgeStatus, RE_DASHBOARD_SLUG } from './status.interfaces.js'
 
 const execAsync = promisify(exec)
 
@@ -267,6 +268,20 @@ export class StatusService {
         && typeof d.name === 'string'
         && this.isValidDashboardLayout(d.layout))
       : []
+
+    // Every dashboard needs its own kiosk URL. One saved before kiosk screens existed, or one whose slug was edited
+    // by hand into a clash, gets one made from its name.
+    const takenSlugs = new Set<string>([DEFAULT_DASHBOARD_SLUG])
+    for (const dashboard of dashboards) {
+      const keep = typeof dashboard.slug === 'string'
+        && RE_DASHBOARD_SLUG.test(dashboard.slug)
+        && !takenSlugs.has(dashboard.slug)
+      dashboard.slug = keep
+        ? dashboard.slug
+        : this.uniqueDashboardSlug(dashboard.name, takenSlugs)
+      takenSlugs.add(dashboard.slug)
+    }
+
     const ids = new Set(dashboards.map(d => d.id))
     const assignments: Record<string, string> = {}
     if (file.assignments && typeof file.assignments === 'object' && !Array.isArray(file.assignments)) {
@@ -276,7 +291,41 @@ export class StatusService {
         }
       }
     }
-    return { dashboards, assignments }
+
+    const kioskAccess: Record<string, string[]> = {}
+    if (file.kioskAccess && typeof file.kioskAccess === 'object' && !Array.isArray(file.kioskAccess)) {
+      for (const [username, list] of Object.entries(file.kioskAccess)) {
+        const allowed = Array.isArray(list)
+          ? [
+              ...new Set(list.filter(id => id === DEFAULT_DASHBOARD_ID || (typeof id === 'string' && ids.has(id)))),
+            ]
+          : []
+        if (allowed.length) {
+          kioskAccess[username] = allowed
+        }
+      }
+    }
+
+    return { dashboards, assignments, kioskAccess }
+  }
+
+  /**
+   * A kiosk URL part made from a dashboard's name ("Hallway Tablet" → "hallway-tablet"), not already in `taken`
+   */
+  private uniqueDashboardSlug(name: string, taken: Set<string>): string {
+    const base = name
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036F]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40)
+      .replace(/-+$/, '') || 'dashboard'
+    let slug = base
+    for (let n = 2; taken.has(slug); n += 1) {
+      slug = `${base}-${n}`
+    }
+    return slug
   }
 
   private async getDashboardProfiles(): Promise<DashboardProfilesFile> {
@@ -287,7 +336,7 @@ export class StatusService {
         if (e.code !== 'ENOENT') {
           this.logger.warn(`Could not read the dashboards file ${this.dashboardProfilesPath} (${e.message}). Every user will see the default dashboard.`)
         }
-        return { dashboards: [], assignments: {} }
+        return { dashboards: [], assignments: {}, kioskAccess: {} }
       }
     }
     return this.dashboardProfiles
@@ -324,19 +373,38 @@ export class StatusService {
     return trimmed
   }
 
+  private async defaultDashboard(): Promise<DashboardView> {
+    return {
+      id: DEFAULT_DASHBOARD_ID,
+      name: '',
+      slug: DEFAULT_DASHBOARD_SLUG,
+      layout: await this.getDefaultDashboardLayout(),
+    }
+  }
+
+  private toDashboardView(profile: DashboardProfile): DashboardView {
+    return {
+      id: profile.id,
+      name: profile.name,
+      slug: profile.slug,
+      layout: profile.layout,
+    }
+  }
+
   /**
    * The dashboard a user sees: the one assigned to them, or the default
    */
-  private async resolveDashboardFor(username?: string): Promise<{ id: string, name: string, layout: DashboardLayout }> {
+  private async resolveDashboardFor(username?: string): Promise<DashboardView> {
     const profiles = await this.getDashboardProfiles()
-    const id = username ? profiles.assignments[username] : undefined
+    const id = username
+      ? profiles.assignments[username]
+      : undefined
     const profile = id
       ? profiles.dashboards.find(d => d.id === id)
       : undefined
-    if (profile) {
-      return { id: profile.id, name: profile.name, layout: profile.layout }
-    }
-    return { id: DEFAULT_DASHBOARD_ID, name: '', layout: await this.getDefaultDashboardLayout() }
+    return profile
+      ? this.toDashboardView(profile)
+      : this.defaultDashboard()
   }
 
   /**
@@ -356,13 +424,13 @@ export class StatusService {
    */
   public async getDashboardInit(username?: string): Promise<{
     layout: DashboardLayout
-    dashboard: { id: string, name: string }
+    dashboard: { id: string, name: string, slug: string }
     rpiThrottled?: Record<string, boolean>
   }> {
-    const { id, name, layout } = await this.resolveDashboardFor(username)
+    const { id, name, slug, layout } = await this.resolveDashboardFor(username)
     const result = {
       layout,
-      dashboard: { id, name },
+      dashboard: { id, name, slug },
     }
     if (!this.configService.runningOnRaspberryPi) {
       return result
@@ -377,6 +445,40 @@ export class StatusService {
   }
 
   /**
+   * The dashboard for a kiosk screen, by the slug in its URL (`/kiosk/<slug>`). Without a slug, the user's own.
+   *
+   * A user may open their own dashboard and the ones an admin let them use as kiosk screens; an admin may open
+   * any. Anything else reads as not found, so the page cannot be used to learn which dashboards exist.
+   */
+  public async getKioskDashboard(user: { username: string, admin: boolean } | undefined, payload: unknown): Promise<DashboardView> {
+    if (!user) {
+      throw new Error('Unauthorized')
+    }
+    const slug = (payload as { slug?: unknown } | null)?.slug
+    if (slug === undefined || slug === null || slug === '') {
+      return this.resolveDashboardFor(user.username)
+    }
+    if (typeof slug !== 'string') {
+      throw new TypeError('Dashboard not found.')
+    }
+
+    const profiles = await this.getDashboardProfiles()
+    const profile = profiles.dashboards.find(d => d.slug === slug)
+    const id = slug === DEFAULT_DASHBOARD_SLUG
+      ? DEFAULT_DASHBOARD_ID
+      : profile?.id
+    const own = profiles.assignments[user.username] ?? DEFAULT_DASHBOARD_ID
+    const allowed = id !== undefined
+      && (user.admin || id === own || (profiles.kioskAccess[user.username] ?? []).includes(id))
+    if (!allowed) {
+      throw new Error('Dashboard not found.')
+    }
+    return profile
+      ? this.toDashboardView(profile)
+      : this.defaultDashboard()
+  }
+
+  /**
    * Saves a dashboard layout (admin only)
    *
    * The payload is either a plain list of widgets, which is saved as the default dashboard (as before), or
@@ -384,8 +486,12 @@ export class StatusService {
    */
   public async setDashboardLayout(payload: unknown) {
     const isTargeted = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-    const id = isTargeted ? (payload as { id?: unknown }).id : DEFAULT_DASHBOARD_ID
-    const layout = isTargeted ? (payload as { layout?: unknown }).layout : payload
+    const id = isTargeted
+      ? (payload as { id?: unknown }).id
+      : DEFAULT_DASHBOARD_ID
+    const layout = isTargeted
+      ? (payload as { layout?: unknown }).layout
+      : payload
 
     // A value that is not a list of widgets would break the dashboard for every user who sees it
     if (!this.isValidDashboardLayout(layout)) {
@@ -409,7 +515,7 @@ export class StatusService {
   }
 
   /**
-   * Every dashboard and who is assigned to which (admin only)
+   * Every dashboard, who is assigned to which, and who may open which as a kiosk screen (admin only)
    */
   public async getDashboards(): Promise<DashboardsOverview> {
     const profiles = await this.getDashboardProfiles()
@@ -417,26 +523,37 @@ export class StatusService {
     return {
       defaultId: DEFAULT_DASHBOARD_ID,
       dashboards: [
-        { id: DEFAULT_DASHBOARD_ID, name: '', widgets: defaultLayout.length },
-        ...profiles.dashboards.map(d => ({ id: d.id, name: d.name, widgets: d.layout.length })),
+        {
+          id: DEFAULT_DASHBOARD_ID,
+          name: '',
+          slug: DEFAULT_DASHBOARD_SLUG,
+          widgets: defaultLayout.length,
+        },
+        ...profiles.dashboards.map(d => ({
+          id: d.id,
+          name: d.name,
+          slug: d.slug,
+          widgets: d.layout.length,
+        })),
       ],
       assignments: { ...profiles.assignments },
+      kioskAccess: structuredClone(profiles.kioskAccess),
     }
   }
 
   /**
    * One dashboard by id, so an admin can view and edit a dashboard that is not their own (admin only)
    */
-  public async getDashboard(payload: unknown): Promise<{ id: string, name: string, layout: DashboardLayout }> {
+  public async getDashboard(payload: unknown): Promise<DashboardView> {
     const id = (payload as { id?: unknown } | null)?.id
     if (id === DEFAULT_DASHBOARD_ID) {
-      return { id: DEFAULT_DASHBOARD_ID, name: '', layout: await this.getDefaultDashboardLayout() }
+      return this.defaultDashboard()
     }
     const profile = (await this.getDashboardProfiles()).dashboards.find(d => d.id === id)
     if (!profile) {
       throw new Error('Dashboard not found.')
     }
-    return { id: profile.id, name: profile.name, layout: profile.layout }
+    return this.toDashboardView(profile)
   }
 
   /**
@@ -450,23 +567,34 @@ export class StatusService {
     if (typeof copyFrom === 'string' && copyFrom) {
       layout = structuredClone((await this.getDashboard({ id: copyFrom })).layout)
     }
-    const profile: DashboardProfile = {
-      id: randomUUID(),
-      name: validName,
-      layout,
-    }
-    await this.mutateDashboardProfiles((profiles) => {
+    const profile = await this.mutateDashboardProfiles((profiles) => {
       if (profiles.dashboards.some(d => d.name.toLowerCase() === validName.toLowerCase())) {
         throw new Error(`A dashboard called '${validName}' already exists.`)
       }
-      profiles.dashboards.push(profile)
+      const created: DashboardProfile = {
+        id: randomUUID(),
+        name: validName,
+        slug: this.uniqueDashboardSlug(validName, new Set([
+          DEFAULT_DASHBOARD_SLUG,
+          ...profiles.dashboards.map(d => d.slug),
+        ])),
+        layout,
+      }
+      profiles.dashboards.push(created)
+      return created
     })
     this.logger.log(`Created dashboard ${validName}.`)
-    return { id: profile.id, name: profile.name, widgets: layout.length }
+    return {
+      id: profile.id,
+      name: profile.name,
+      slug: profile.slug,
+      widgets: layout.length,
+    }
   }
 
   /**
-   * Rename a dashboard (admin only). The default dashboard has no name of its own.
+   * Rename a dashboard (admin only). The default dashboard has no name of its own. The kiosk URL stays as it was,
+   * so the screens already showing it keep working.
    */
   public async renameDashboard(payload: unknown) {
     const { id, name } = (payload ?? {}) as { id?: unknown, name?: unknown }
@@ -485,7 +613,8 @@ export class StatusService {
   }
 
   /**
-   * Delete a dashboard (admin only). The users who had it go back to the default dashboard.
+   * Delete a dashboard (admin only). The users who had it go back to the default dashboard, and the kiosk screens
+   * showing it stop working.
    */
   public async deleteDashboard(payload: unknown) {
     const id = (payload as { id?: unknown } | null)?.id
@@ -503,6 +632,14 @@ export class StatusService {
           delete profiles.assignments[username]
         }
       }
+      for (const [username, list] of Object.entries(profiles.kioskAccess)) {
+        const kept = list.filter(x => x !== id)
+        if (kept.length) {
+          profiles.kioskAccess[username] = kept
+        } else {
+          delete profiles.kioskAccess[username]
+        }
+      }
       this.logger.log(`Deleted dashboard ${removed.name}.`)
     })
     return { status: 'ok' }
@@ -510,16 +647,20 @@ export class StatusService {
 
   /**
    * Replace who sees which dashboard (admin only). `assignments` maps a username to a dashboard id; a user who is
-   * left out, or given the default dashboard, sees the default.
+   * left out, or given the default dashboard, sees the default. `kioskAccess`, when sent, replaces the other
+   * dashboards each user may open as a kiosk screen.
    */
   public async setDashboardAssignments(payload: unknown) {
-    const assignments = (payload as { assignments?: unknown } | null)?.assignments
+    const { assignments, kioskAccess } = (payload ?? {}) as { assignments?: unknown, kioskAccess?: unknown }
     if (!assignments || typeof assignments !== 'object' || Array.isArray(assignments)) {
       throw new Error('The dashboard assignments must map usernames to dashboards.')
     }
+    if (kioskAccess !== undefined && (!kioskAccess || typeof kioskAccess !== 'object' || Array.isArray(kioskAccess))) {
+      throw new Error('The kiosk screens must map usernames to lists of dashboards.')
+    }
     await this.mutateDashboardProfiles((profiles) => {
       const ids = new Set(profiles.dashboards.map(d => d.id))
-      const next: Record<string, string> = {}
+      const nextAssignments: Record<string, string> = {}
       for (const [username, id] of Object.entries(assignments)) {
         if (id === DEFAULT_DASHBOARD_ID || id === null || id === undefined || id === '') {
           continue
@@ -527,9 +668,31 @@ export class StatusService {
         if (typeof id !== 'string' || !ids.has(id)) {
           throw new Error(`Dashboard not found for ${username}.`)
         }
-        next[username] = id
+        nextAssignments[username] = id
       }
-      profiles.assignments = next
+
+      let nextKioskAccess = profiles.kioskAccess
+      if (kioskAccess !== undefined) {
+        nextKioskAccess = {}
+        for (const [username, list] of Object.entries(kioskAccess as Record<string, unknown>)) {
+          if (!Array.isArray(list)) {
+            throw new TypeError(`The kiosk screens for ${username} must be a list of dashboards.`)
+          }
+          for (const id of list) {
+            if (id !== DEFAULT_DASHBOARD_ID && (typeof id !== 'string' || !ids.has(id))) {
+              throw new Error(`Dashboard not found for ${username}.`)
+            }
+          }
+          if (list.length) {
+            nextKioskAccess[username] = [
+              ...new Set(list as string[]),
+            ]
+          }
+        }
+      }
+
+      profiles.assignments = nextAssignments
+      profiles.kioskAccess = nextKioskAccess
     })
     return { status: 'ok' }
   }

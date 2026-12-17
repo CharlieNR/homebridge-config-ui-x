@@ -3,6 +3,23 @@
   <div class="col-6">
     <h3 class="primary-text m-0">{{ 'menu.label_status' | translate }}</h3>
   </div>
+  @if (consoleStatus() === 'up' && !isAdmin) {
+    <div class="col-6 text-end">
+      <button
+        type="button"
+        class="btn btn-elegant my-0 me-0"
+        container="body"
+        placement="bottom"
+        triggers="hover"
+        [openDelay]="150"
+        [ngbTooltip]="'kiosk.open' | translate"
+        [attr.aria-label]="'kiosk.open' | translate"
+        (click)="openKiosk()"
+      >
+        <i class="fas fa-tv" aria-hidden="true"></i>
+      </button>
+    </div>
+  }
   @if (consoleStatus() === 'up' && isAdmin) {
     <div class="col-6 text-end">
       <div ngbDropdown placement="bottom-end" class="d-inline-block me-2">
@@ -30,6 +47,9 @@
             </button>
           }
           <div class="dropdown-divider"></div>
+          <button type="button" ngbDropdownItem (click)="openKiosk()">
+            <i class="fas fa-tv me-1" aria-hidden="true"></i>{{ 'kiosk.open' | translate }}
+          </button>
           <button type="button" ngbDropdownItem (click)="manageDashboards()">
             <i class="fas fa-users-gear me-1" aria-hidden="true"></i>{{ 'status.dashboards.manage' | translate }}
           </button>

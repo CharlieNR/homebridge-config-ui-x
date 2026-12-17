@@ -2,7 +2,7 @@ import type { FakeIoNamespace, FakeModalService, FakeSettings, FakeWs } from '@/
 
 import { NO_ERRORS_SCHEMA } from '@angular/core'
 import { ComponentFixture, TestBed } from '@angular/core/testing'
-import { provideRouter } from '@angular/router'
+import { provideRouter, Router } from '@angular/router'
 import { TranslatePipe } from '@ngx-translate/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -561,6 +561,31 @@ describe('statusComponent', () => {
 
       expect(page.currentDashboard().id).toBe('default')
       expect(page.dashboard().map(item => item.component)).toEqual(['CpuWidgetComponent'])
+    })
+
+    it('opens the dashboard on screen as a kiosk screen for an admin', async () => {
+      const page = await open({
+        layout: [
+          widget('ClockWidgetComponent'),
+        ],
+        dashboard: { ...kiosk, slug: 'kiosk' } as any,
+      })
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true)
+      page.openKiosk()
+      expect(navigate).toHaveBeenCalledWith('/kiosk/kiosk')
+    })
+
+    it('opens a non-admin\'s own dashboard as a kiosk screen', async () => {
+      const page = await open({
+        layout: [
+          widget('ClockWidgetComponent'),
+        ],
+        dashboard: { ...kiosk, slug: 'kiosk' } as any,
+        admin: false,
+      })
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true)
+      page.openKiosk()
+      expect(navigate).toHaveBeenCalledWith('/kiosk')
     })
 
     it('picks up a new name for the dashboard on screen', async () => {

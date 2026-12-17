@@ -48,6 +48,19 @@
                       | translate: { widgets: dashboard.widgets, users: usersOf(dashboard.id) }
                   }}
                 </small>
+                <br />
+                <span class="small text-nowrap">
+                  <i class="fas fa-tv grey-text me-1" aria-hidden="true"></i>
+                  <a target="_blank" rel="noopener" [href]="kioskUrl(dashboard)">{{ kioskUrl(dashboard) }}</a>
+                  <button
+                    type="button"
+                    class="btn btn-link btn-sm p-0 ms-2 align-baseline"
+                    [attr.aria-label]="`${('status.dashboards.copy_kiosk_url' | translate)}: ${dashboardName(dashboard)}`"
+                    (click)="copyKioskUrl(dashboard)"
+                  >
+                    <i class="far fa-copy" aria-hidden="true"></i>
+                  </button>
+                </span>
               </div>
               @if (dashboard.id !== defaultId) {
                 <span class="text-nowrap">
@@ -133,6 +146,30 @@
               }
               <br />
               <small class="grey-text">{{ user.username }}</small>
+              @if (dashboards().length > 1) {
+                <div
+                  class="small mt-1"
+                  role="group"
+                  [attr.aria-label]="'status.dashboards.label_kiosk_screens_for' | translate: { name: user.name }"
+                >
+                  <span class="grey-text me-2">{{ 'status.dashboards.label_kiosk_screens' | translate }}</span>
+                  @for (dashboard of dashboards(); track dashboard.id) {
+                    <span class="form-check form-check-inline mb-0">
+                      <input
+                        type="checkbox"
+                        class="form-check-input"
+                        [id]="`kiosk-${user.username}-${dashboard.id}`"
+                        [checked]="kioskAllowed(user.username, dashboard.id)"
+                        [disabled]="assignmentFor(user.username) === dashboard.id"
+                        (change)="toggleKioskAccess(user.username, dashboard.id)"
+                      />
+                      <label class="form-check-label" [for]="`kiosk-${user.username}-${dashboard.id}`">
+                        {{ dashboardName(dashboard) }}
+                      </label>
+                    </span>
+                  }
+                </div>
+              }
             </div>
             <select
               class="form-select w-auto ms-3"
