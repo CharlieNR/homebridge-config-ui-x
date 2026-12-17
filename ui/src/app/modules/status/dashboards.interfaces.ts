@@ -9,9 +9,12 @@ export const DEFAULT_DASHBOARD_ID = 'default'
 export interface DashboardRef {
   id: string
   name: string
+  /** The dashboard's part of its kiosk URL, `/kiosk/<slug>` */
+  slug?: string
 }
 
 export interface DashboardSummary extends DashboardRef {
+  slug: string
   widgets: number
 }
 
@@ -20,4 +23,13 @@ export interface DashboardsOverview {
   dashboards: DashboardSummary[]
   /** username → dashboard id; a user who is not listed sees the default dashboard */
   assignments: Record<string, string>
+  /** username → the other dashboards that user may open as a kiosk screen */
+  kioskAccess: Record<string, string[]>
+}
+
+/** The kiosk URL path of a dashboard */
+export function kioskPath(slug: string | undefined): string {
+  return slug
+    ? `/kiosk/${slug}`
+    : '/kiosk'
 }

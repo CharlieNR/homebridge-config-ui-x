@@ -24,6 +24,18 @@ export const routes: Routes = [
     loadComponent: () => import('@/app/modules/setup-wizard/setup-wizard.component').then(m => m.SetupWizardComponent),
     canActivate: [setupWizardGuard],
   },
+  // Kiosk screens sit outside the layout: no sidebar or menus, just the dashboard. Signing in is required as for
+  // any page, and the login page brings the screen back to its kiosk URL afterwards.
+  {
+    path: 'kiosk',
+    loadComponent: () => import('@/app/modules/kiosk/kiosk.component').then(m => m.KioskComponent),
+    canActivate: [authGuard],
+  },
+  {
+    path: 'kiosk/:slug',
+    loadComponent: () => import('@/app/modules/kiosk/kiosk.component').then(m => m.KioskComponent),
+    canActivate: [authGuard],
+  },
   {
     path: '',
     loadComponent: () => import('@/app/shared/layout/layout.component').then(m => m.LayoutComponent),

@@ -1,0 +1,53 @@
+:host {
+  display: block;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.kiosk-page {
+  position: relative;
+  height: 100%;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.kiosk-grid {
+  background-color: inherit;
+  min-height: 100%;
+}
+
+.kiosk-message {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 28rem;
+}
+
+// Out of the way on a wall screen, but always reachable: faint until touched or hovered
+.kiosk-controls {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 10;
+  opacity: 0.25;
+  transition: opacity 200ms ease-in;
+
+  &:hover,
+  &:focus-within {
+    opacity: 1;
+  }
+}
+
+.kiosk-offline {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 10;
+  padding: 4px 12px;
+  border-radius: 4px;
+  background-color: rgba(0, 0, 0, 0.7);
+  color: #ffffff;
+  font-size: 0.85rem;
+}
