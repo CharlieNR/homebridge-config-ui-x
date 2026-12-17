@@ -94,6 +94,7 @@ describe('user modals', () => {
         password: 'secret',
         passwordConfirm: 'secret',
         admin: false,
+        sessionNeverExpires: false,
       })
 
       await modal.onSubmit(modal.form)
@@ -137,6 +138,7 @@ describe('user modals', () => {
         password: 'secret',
         passwordConfirm: 'different',
         admin: true,
+        sessionNeverExpires: false,
       })
 
       expect(modal.form.valid).toBe(false)
@@ -157,6 +159,7 @@ describe('user modals', () => {
         password: 'secret',
         passwordConfirm: 'secret',
         admin: true,
+        sessionNeverExpires: false,
       })
 
       await modal.onSubmit(modal.form)
@@ -211,6 +214,48 @@ describe('user modals', () => {
 
       expect(api.lastCall('delete', '/users/3')).toBeDefined()
       expect(api.callsTo('patch')).toHaveLength(0)
+    })
+  })
+
+  describe('never signing out', () => {
+    it('is off for a new user unless ticked', () => {
+      const modal = openAdd()
+
+      expect(modal.form.controls.sessionNeverExpires.value).toBe(false)
+    })
+
+    it('is sent with a new user when ticked', async () => {
+      const modal = openAdd()
+      modal.form.setValue({
+        username: 'hall',
+        name: 'Hall Tablet',
+        password: 'secret',
+        passwordConfirm: 'secret',
+        admin: false,
+        sessionNeverExpires: true,
+      })
+
+      await modal.onSubmit(modal.form)
+
+      expect(api.lastCall('post', '/users')?.body).toMatchObject({ username: 'hall', sessionNeverExpires: true })
+    })
+
+    it('starts from the user\'s setting when editing, and saves a change to it', async () => {
+      const modal = openEdit({ ...viewer, sessionNeverExpires: true }, [admin, viewer], 'admin')
+      expect(modal.form.controls.sessionNeverExpires.value).toBe(true)
+      expect(modal.isFormUnchanged()).toBe(true)
+
+      modal.form.controls.sessionNeverExpires.setValue(false)
+      expect(modal.isFormUnchanged()).toBe(false)
+      await modal.onSubmit(modal.form)
+
+      expect(api.lastCall('patch', '/users/3')?.body).toMatchObject({ sessionNeverExpires: false })
+    })
+
+    it('can be set on an admin too', () => {
+      const modal = openEdit(second, [admin, second], 'admin')
+
+      expect(modal.form.controls.sessionNeverExpires.enabled).toBe(true)
     })
   })
 

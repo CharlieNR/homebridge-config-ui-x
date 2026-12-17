@@ -9,12 +9,14 @@ All notable changes to `homebridge-config-ui-x` will be documented in this file.
 - 🖥️ Admins can make several dashboards, such as one for guests and one for a wall-mounted kiosk, and choose which dashboard each user sees
 - 📺 Each dashboard has its own kiosk screen address, so a wall tablet signed in as a user shows that dashboard full screen with no menus
 - 🔎 The accessories tab can search and filter by type, room and status, show a compact list, select many accessories to move or hide at once, and sort a room
+- ♾️ A user can be set to never sign out, for wall tablets and kiosk screens; turning it off or changing their password still signs them out everywhere
 
 ### UI Changes
 
 - feat(status): let admins make several dashboards and assign one to each user
 - feat(status): add kiosk screens, one address per dashboard
 - feat(accessories): add search, filters, a list view and bulk arranging
+- feat(users): let a user stay signed in until they sign out or the session is revoked
 
 ### Homebridge Dependencies
 
