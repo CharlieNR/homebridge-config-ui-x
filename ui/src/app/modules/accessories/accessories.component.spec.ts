@@ -85,6 +85,15 @@ describe('accessoriesComponent', () => {
       stop: vi.fn(),
       saveLayout: vi.fn(),
       loadLayout: vi.fn(async () => undefined),
+      lowBatteryIds: signal<ReadonlySet<string>>(new Set()),
+      filterText: signal(''),
+      filterCategories: signal<string[]>([]),
+      filterRooms: signal<string[]>([]),
+      filterStatuses: signal<string[]>([]),
+      viewMode: signal<'tiles' | 'list'>('tiles'),
+      setViewMode: vi.fn((mode: 'tiles' | 'list') => accessories.viewMode.set(mode)),
+      setServicesHidden: vi.fn(),
+      showAccessoryInformation: vi.fn(async () => false),
     }
 
     dragula = {
@@ -1269,6 +1278,492 @@ describe('accessoriesComponent', () => {
       recompute(page)
 
       expect(accessories.selectedBridges()).toEqual(['Homebridge'])
+    })
+  })
+
+  describe('searching and filtering', () => {
+    const light = (uniqueId: string, serviceName: string, on: boolean, extra: Record<string, any> = {}) => makeService({
+      uniqueId,
+      serviceName,
+      type: 'Lightbulb',
+      humanType: 'Lightbulb',
+      values: { On: on },
+      ...extra,
+    })
+    const sensor = (uniqueId: string, serviceName: string) => makeService({
+      uniqueId,
+      serviceName,
+      type: 'TemperatureSensor',
+      humanType: 'Temperature Sensor',
+      values: { CurrentTemperature: 20 },
+    })
+
+    function house() {
+      return [
+        {
+          name: 'Kitchen',
+          isDefault: true,
+          services: [
+            light('k-light', 'Kitchen Pendant', true),
+            sensor('k-temp', 'Kitchen Temp'),
+          ],
+        },
+        {
+          name: 'Bedroom',
+          services: [
+            light('b-light', 'Bedside Lamp', false),
+            sensor('b-temp', 'Bedroom Temp'),
+          ],
+        },
+        { name: 'Garage', services: [] },
+      ]
+    }
+
+    function shownIds(page: any): string[] {
+      return page.rooms
+        .filter((room: any) => page.roomVisible(room))
+        .flatMap((room: any) => room.services.filter((service: any) => page.shouldDisplayService(service)))
+        .map((service: any) => service.uniqueId)
+    }
+
+    it('shows everything with no filters set', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      expect(page.filtersActive()).toBe(false)
+      expect(shownIds(page)).toEqual([
+        'k-light',
+        'k-temp',
+        'b-light',
+        'b-temp',
+      ])
+      expect(page.shownCount()).toBe(4)
+      expect(page.totalCount()).toBe(4)
+    })
+
+    it('matches every word of a search, across the name and the room', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.filterText.set('bedroom temp')
+
+      expect(shownIds(page)).toEqual(['b-temp'])
+    })
+
+    it('ignores case and stray spaces in a search', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.filterText.set('  PENDANT ')
+
+      expect(shownIds(page)).toEqual(['k-light'])
+    })
+
+    it('filters by type', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleCategory('sensors')
+
+      expect(shownIds(page)).toEqual(['k-temp', 'b-temp'])
+    })
+
+    it('treats two types as either one', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleCategory('sensors')
+      page.toggleCategory('lights')
+
+      expect(page.shownCount()).toBe(4)
+    })
+
+    it('filters by room, and leaves out the other rooms entirely', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleRoomFilter('Bedroom')
+
+      expect(shownIds(page)).toEqual(['b-light', 'b-temp'])
+      expect(page.roomVisible(page.rooms[0])).toBe(false)
+    })
+
+    it('filters by on and off', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleStatusFilter('on')
+      expect(shownIds(page)).toEqual(['k-light'])
+
+      page.toggleStatusFilter('on')
+      page.toggleStatusFilter('off')
+      expect(shownIds(page)).toEqual(['b-light'])
+    })
+
+    it('filters by low battery, from the service\'s own list', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      accessories.lowBatteryIds.set(new Set(['b-temp']))
+
+      page.toggleStatusFilter('low_battery')
+
+      expect(shownIds(page)).toEqual(['b-temp'])
+    })
+
+    it('hides rooms with no matches, so a long house is not a page of empty headings', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.filterText.set('pendant')
+
+      expect(page.rooms.map((room: any) => page.roomVisible(room))).toEqual([true, false, false])
+    })
+
+    it('still applies the bridge filter on top', async () => {
+      const page = await open({
+        rooms: house(),
+        availableBridges: ['Homebridge'],
+        selectedBridges: ['Homebridge'],
+      })
+      // Every tile is on the Homebridge bridge, so filtering it out leaves nothing for the type to match
+      page.selectedBridges.set(['Hue'])
+
+      page.toggleCategory('lights')
+
+      expect(shownIds(page)).toEqual([])
+    })
+
+    it('clears every filter at once', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.filterText.set('lamp')
+      page.toggleCategory('lights')
+      page.toggleRoomFilter('Bedroom')
+      page.toggleStatusFilter('off')
+
+      page.clearFilters()
+
+      expect(page.filtersActive()).toBe(false)
+      expect(page.shownCount()).toBe(4)
+    })
+
+    it('shows everything while arranging, so dragging stays in step with the page (#2790)', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.filterText.set('pendant')
+
+      page.toggleManageLayout()
+
+      expect(shownIds(page)).toEqual([
+        'k-light',
+        'k-temp',
+        'b-light',
+        'b-temp',
+      ])
+      expect(page.roomVisible(page.rooms[2])).toBe(true)
+    })
+
+    it('keeps the filters in the service, so they survive leaving the page', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleCategory('lights')
+
+      expect(accessories.filterCategories()).toEqual(['lights'])
+    })
+  })
+
+  describe('selecting many accessories', () => {
+    const svc = (uniqueId: string, serviceName: string, type = 'Switch') => makeService({
+      uniqueId,
+      serviceName,
+      type,
+      humanType: type,
+    })
+
+    function house() {
+      return [
+        {
+          name: 'Default Room',
+          isDefault: true,
+          services: [
+            svc('a', 'Alpha'),
+            svc('b', 'Bravo'),
+            svc('c', 'Charlie'),
+          ],
+        },
+        {
+          name: 'Office',
+          services: [
+            svc('d', 'Delta'),
+          ],
+        },
+      ]
+    }
+
+    it('starts and ends with nothing selected', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.toggleSelectionMode()
+      page.toggleSelected(page.rooms[0].services[0])
+      expect(page.selectedIds().size).toBe(1)
+
+      page.toggleSelectionMode()
+      expect(page.selectionMode()).toBe(false)
+      expect(page.selectedIds().size).toBe(0)
+    })
+
+    it('leaves arranging mode, which shows every tile, when selection starts', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleManageLayout()
+
+      page.toggleSelectionMode()
+
+      expect(page.manageLayoutMode).toBe(false)
+      expect(page.selectionMode()).toBe(true)
+    })
+
+    it('leaves selection mode when arranging starts', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleSelectionMode()
+
+      page.toggleManageLayout()
+
+      expect(page.selectionMode()).toBe(false)
+    })
+
+    it('toggles one accessory on and off', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      const alpha = page.rooms[0].services[0]
+
+      page.toggleSelected(alpha)
+      expect(page.isSelected(alpha)).toBe(true)
+
+      page.toggleSelected(alpha)
+      expect(page.isSelected(alpha)).toBe(false)
+    })
+
+    it('selects only what the filters leave on the page', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.filterText.set('a')
+
+      page.selectAllShown()
+
+      // Alpha, Bravo, Charlie and Delta all contain an "a"; narrow it further
+      expect([
+        ...page.selectedIds(),
+      ].sort()).toEqual(['a', 'b', 'c', 'd'])
+
+      page.clearSelection()
+      page.filterText.set('ta')
+      page.selectAllShown()
+      expect([
+        ...page.selectedIds(),
+      ]).toEqual(['d'])
+    })
+
+    it('moves the selection to a room, saves, and clears the selection', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleSelected(page.rooms[0].services[0])
+      page.toggleSelected(page.rooms[0].services[2])
+      page.moveTarget.set('Office')
+
+      page.moveSelected()
+
+      expect(accessories.rooms().map((room: any) => room.services.map((service: any) => service.uniqueId))).toEqual([
+        ['b'],
+        ['d', 'a', 'c'],
+      ])
+      expect(accessories.saveLayout).toHaveBeenCalledTimes(1)
+      expect(page.selectedIds().size).toBe(0)
+    })
+
+    it('does nothing without a room to move to', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleSelected(page.rooms[0].services[0])
+
+      page.moveSelected()
+
+      expect(accessories.saveLayout).not.toHaveBeenCalled()
+      expect(page.selectedIds().size).toBe(1)
+    })
+
+    it('ignores a room that no longer exists', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleSelected(page.rooms[0].services[0])
+      page.moveTarget.set('Attic')
+
+      page.moveSelected()
+
+      expect(accessories.saveLayout).not.toHaveBeenCalled()
+    })
+
+    it('hides and unhides the selection through the service', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+      page.toggleSelected(page.rooms[0].services[1])
+
+      page.setSelectedHidden(true)
+
+      expect(accessories.setServicesHidden).toHaveBeenCalledWith(new Set(['b']), true)
+      expect(page.selectedIds().size).toBe(0)
+
+      page.toggleSelected(page.rooms[0].services[1])
+      page.setSelectedHidden(false)
+      expect(accessories.setServicesHidden).toHaveBeenLastCalledWith(new Set(['b']), false)
+    })
+
+    it('does not hide anything with nothing selected', async () => {
+      const page = await open({
+        rooms: house(),
+      })
+
+      page.setSelectedHidden(true)
+
+      expect(accessories.setServicesHidden).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('sorting a room', () => {
+    it('sorts a room by name, numbers in number order, and saves', async () => {
+      const page = await open({
+        rooms: [
+          {
+            name: 'Kitchen',
+            isDefault: true,
+            services: [
+              makeService({ uniqueId: '1', serviceName: 'Light 10' }),
+              makeService({ uniqueId: '2', serviceName: 'light 2' }),
+              makeService({ uniqueId: '3', serviceName: 'Kettle' }),
+            ],
+          },
+        ],
+      })
+
+      page.sortRoomBy(0, 'name')
+
+      expect(accessories.rooms()[0].services.map((service: any) => service.uniqueId)).toEqual(['3', '2', '1'])
+      expect(accessories.saveLayout).toHaveBeenCalledTimes(1)
+    })
+
+    it('sorts by type, then by name', async () => {
+      const page = await open({
+        rooms: [
+          {
+            name: 'Kitchen',
+            isDefault: true,
+            services: [
+              makeService({ uniqueId: 's', serviceName: 'Zed Sensor', type: 'MotionSensor' }),
+              makeService({ uniqueId: 'l2', serviceName: 'Spot', type: 'Lightbulb' }),
+              makeService({ uniqueId: 'l1', serviceName: 'Pendant', type: 'Lightbulb' }),
+            ],
+          },
+        ],
+      })
+
+      page.sortRoomBy(0, 'type')
+
+      expect(accessories.rooms()[0].services.map((service: any) => service.uniqueId)).toEqual(['l1', 'l2', 's'])
+    })
+
+    it('leaves the other rooms alone', async () => {
+      const office = {
+        name: 'Office',
+        services: [
+          makeService({ uniqueId: 'z', serviceName: 'Z' }),
+          makeService({ uniqueId: 'a', serviceName: 'A' }),
+        ],
+      }
+      const page = await open({
+        rooms: [
+          {
+            name: 'Kitchen',
+            isDefault: true,
+            services: [
+              makeService({ uniqueId: '1', serviceName: 'B' }),
+            ],
+          },
+          office,
+        ],
+      })
+
+      page.sortRoomBy(0, 'name')
+
+      expect(accessories.rooms()[1]).toBe(office)
+    })
+  })
+
+  describe('the list view', () => {
+    it('switches views through the service, which remembers the choice', async () => {
+      const page = await open()
+
+      page.setViewMode('list')
+
+      expect(accessories.setViewMode).toHaveBeenCalledWith('list')
+      expect(page.showList()).toBe(true)
+    })
+
+    it('goes back to tiles while arranging, because tiles are what is dragged', async () => {
+      const page = await open()
+      page.setViewMode('list')
+
+      page.toggleManageLayout()
+
+      expect(page.showList()).toBe(false)
+    })
+
+    it('reads on and off, not responding and low battery for each row', async () => {
+      const page = await open()
+      accessories.lowBatteryIds.set(new Set(['x']))
+      const lamp = makeService({
+        uniqueId: 'x',
+        serviceName: 'Lamp',
+        type: 'Lightbulb',
+        values: { On: true },
+      })
+
+      expect(page.powerState(lamp)).toBe('on')
+      expect(page.lowBattery(lamp)).toBe(true)
+      expect(page.categoryOf(lamp)).toBe('lights')
+      expect(page.displayName({ ...lamp, customName: 'Desk Lamp' })).toBe('Desk Lamp')
+    })
+
+    it('opens the accessory information from a row', async () => {
+      const page = await open()
+      const lamp = makeService({ uniqueId: 'x' })
+
+      page.openInfo(lamp)
+
+      expect(accessories.showAccessoryInformation).toHaveBeenCalledWith(lamp)
     })
   })
 })

@@ -9,6 +9,7 @@ import { firstValueFrom, Subject } from 'rxjs'
 import { takeUntil } from 'rxjs/operators'
 
 import { AccessoryLayout, AccessoryLayoutService, ServiceTypeX } from '@/app/core/accessories/accessories.interfaces'
+import { AccessoryCategory, AccessoryStatusFilter } from '@/app/core/accessories/accessory-filters'
 import { AccessoryInfoComponent } from '@/app/core/accessories/accessory-info/accessory-info.component'
 import { buildLowBatterySet, sameAccessoryServices } from '@/app/core/accessories/low-battery'
 import { AuthService } from '@/app/core/auth/auth.service'
@@ -17,6 +18,18 @@ import { ServerPairingsCacheService } from '@/app/core/caching/server-pairings-c
 import { IoNamespace, WsService } from '@/app/core/communication/ws.service'
 import { ACCESSORY_INFO_MODAL_DATA } from '@/app/core/modal-data-tokens'
 import { HttpErrorService } from '@/app/core/utilities/http-error.service'
+
+const VIEW_MODE_KEY = 'uix.accessories.view'
+
+function readViewMode(): 'tiles' | 'list' {
+  try {
+    return window.localStorage.getItem(VIEW_MODE_KEY) === 'list'
+      ? 'list'
+      : 'tiles'
+  } catch {
+    return 'tiles'
+  }
+}
 
 @Injectable({
   providedIn: 'root',
@@ -77,6 +90,14 @@ export class AccessoriesService {
     isDefault?: boolean
     services: ServiceTypeX[]
   }>>([])
+
+  // The accessories page's filters, kept here (like the bridge filter) so they survive leaving the page
+  public readonly filterText = signal('')
+  public readonly filterCategories = signal<AccessoryCategory[]>([])
+  public readonly filterRooms = signal<string[]>([])
+  public readonly filterStatuses = signal<AccessoryStatusFilter[]>([])
+  /** Tiles, or the compact list. Remembered per browser. */
+  public readonly viewMode = signal<'tiles' | 'list'>(readViewMode())
 
   /** uniqueIds of the services whose accessory reports a low battery, rebuilt when the rooms change */
   public readonly lowBatteryIds = computed(() => buildLowBatterySet(this.rooms().flatMap(room => room.services)))
@@ -182,6 +203,47 @@ export class AccessoriesService {
     }
 
     return false
+  }
+
+  public setViewMode(mode: 'tiles' | 'list'): void {
+    this.viewMode.set(mode)
+    try {
+      window.localStorage.setItem(VIEW_MODE_KEY, mode)
+    } catch {
+      // Private browsing or storage full: the choice lasts for this visit only
+    }
+  }
+
+  /**
+   * Hide or show many accessories at once, then save the layout.
+   *
+   * Like showAccessoryInformation, each changed service becomes a new object, in the rooms and in the flat list
+   * alike: the tile is OnPush and only re-renders for a new reference, and a later refresh builds on the flat list.
+   */
+  public setServicesHidden(ids: ReadonlySet<string>, hidden: boolean): void {
+    if (!ids.size) {
+      return
+    }
+    const replaced = new Map<string, ServiceTypeX>()
+    const update = (service: ServiceTypeX): ServiceTypeX => {
+      if (!service.uniqueId || !ids.has(service.uniqueId) || !!service.hidden === hidden) {
+        return service
+      }
+      const next = replaced.get(service.uniqueId) ?? { ...service, hidden } as ServiceTypeX
+      replaced.set(service.uniqueId, next)
+      return next
+    }
+    this.rooms.update(rooms => rooms.map(room => ({
+      ...room,
+      services: room.services.map(update),
+    })))
+    if (!replaced.size) {
+      return
+    }
+    this.accessories.services = this.accessories.services.map(service =>
+      (service.uniqueId && replaced.get(service.uniqueId)) || service,
+    )
+    this.saveLayout()
   }
 
   /**

@@ -3,7 +3,7 @@ import type { FakeCache, FakeIoNamespace, FakeModalService, FakeToastr, FakeWs }
 import type { ServiceType } from '@homebridge/hap-client'
 
 import { TestBed } from '@angular/core/testing'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AccessoriesService } from '@/app/core/accessories/accessories.service'
 import { AccessoryInfoComponent } from '@/app/core/accessories/accessory-info/accessory-info.component'
@@ -1470,6 +1470,56 @@ describe('AccessoriesService', () => {
 
       expect(toastr.error).toHaveBeenCalledWith('Layout could not be written', 'toast.title_error')
       expect(console.error).toHaveBeenCalled()
+    })
+  })
+
+  describe('hiding many accessories at once', () => {
+    it('swaps in new service objects, keeps the flat list in step, and saves', async () => {
+      await start()
+      sendData(rawHap({ uniqueId: 'hap-1' }), rawHap({ uniqueId: 'hap-2', iid: 20 }))
+      const before = service.rooms().flatMap(room => room.services)
+
+      service.setServicesHidden(new Set(['hap-1']), true)
+      await settle()
+
+      const after = service.rooms().flatMap(room => room.services)
+      const hidden = after.find(s => s.uniqueId === 'hap-1')!
+      expect(hidden.hidden).toBe(true)
+      // A new reference, so the OnPush tile redraws
+      expect(hidden).not.toBe(before.find(s => s.uniqueId === 'hap-1'))
+      // The other one is untouched
+      expect(after.find(s => s.uniqueId === 'hap-2')).toBe(before.find(s => s.uniqueId === 'hap-2'))
+      expect((service as any).accessories.services.find((s: any) => s.uniqueId === 'hap-1')).toBe(hidden)
+
+      const saved = io.requests.filter(entry => entry.resource === 'save-layout')
+      expect(saved).toHaveLength(1)
+      expect(saved[0].payload.layout.flatMap((room: any) => room.services).find((s: any) => s.uniqueId === 'hap-1').hidden).toBe(true)
+    })
+
+    it('saves nothing when nothing changes', async () => {
+      await start()
+      sendData(rawHap({ uniqueId: 'hap-1' }))
+
+      service.setServicesHidden(new Set(['hap-1']), false)
+      service.setServicesHidden(new Set(), true)
+      await settle()
+
+      expect(io.requests.filter(entry => entry.resource === 'save-layout')).toHaveLength(0)
+    })
+  })
+
+  describe('the list or tile view', () => {
+    afterEach(() => {
+      localStorage.removeItem('uix.accessories.view')
+    })
+
+    it('remembers the choice in this browser', async () => {
+      await start()
+
+      service.setViewMode('list')
+
+      expect(service.viewMode()).toBe('list')
+      expect(localStorage.getItem('uix.accessories.view')).toBe('list')
     })
   })
 

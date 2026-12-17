@@ -7,10 +7,27 @@ import { NgbModal } from '@ng-bootstrap/ng-bootstrap/modal'
 import { NgbTooltip } from '@ng-bootstrap/ng-bootstrap/tooltip'
 import { TranslatePipe, TranslateService } from '@ngx-translate/core'
 import { DragulaModule, DragulaService } from 'ng2-dragula'
+import { ToastrService } from 'ngx-toastr'
 
 import { ServiceTypeX } from '@/app/core/accessories/accessories.interfaces'
 import { AccessoriesService } from '@/app/core/accessories/accessories.service'
+import {
+  ACCESSORY_CATEGORIES,
+  ACCESSORY_STATUS_FILTERS,
+  AccessoryCategory,
+  accessoryCategory,
+  accessoryDisplayName,
+  AccessoryFilterState,
+  accessoryPowerState,
+  AccessorySortOrder,
+  AccessoryStatusFilter,
+  hasAccessoryFilters,
+  matchesAccessoryFilters,
+  moveServicesToRoom,
+  sortRoom,
+} from '@/app/core/accessories/accessory-filters'
 import { AccessoryTileComponent } from '@/app/core/accessories/accessory-tile/accessory-tile.component'
+import { isNotResponding } from '@/app/core/accessories/not-responding'
 import { AuthService } from '@/app/core/auth/auth.service'
 import { listenUntilDestroyed } from '@/app/core/communication/socket-listener'
 import { IoNamespace, WsService } from '@/app/core/communication/ws.service'
@@ -51,6 +68,7 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
   private injector = inject(EnvironmentInjector)
   private $modal = inject(NgbModal)
   private $settings = inject(SettingsService)
+  private $toastr = inject(ToastrService)
   private $translate = inject(TranslateService)
   private $ws = inject(WsService)
   private ioStatus!: IoNamespace
@@ -81,6 +99,55 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
   public readonly shouldShowFilters = computed(() =>
     this.hasPlugins() && this.availableBridges().length > 0,
   )
+
+  // Search, type, room and status filters (state kept in the service, so it survives leaving the page)
+  public readonly categories = ACCESSORY_CATEGORIES
+  public readonly statusFilters = ACCESSORY_STATUS_FILTERS
+  public readonly filterText = this.$accessories.filterText
+  public readonly filterCategories = this.$accessories.filterCategories
+  public readonly filterRooms = this.$accessories.filterRooms
+  public readonly filterStatuses = this.$accessories.filterStatuses
+  public readonly viewMode = this.$accessories.viewMode
+  public readonly roomNames = computed(() => this.$accessories.rooms().map(room => room.name))
+
+  private readonly filterState = computed<AccessoryFilterState>(() => ({
+    text: this.filterText(),
+    categories: this.filterCategories(),
+    rooms: this.filterRooms(),
+    statuses: this.filterStatuses(),
+  }))
+
+  public readonly filtersActive = computed(() => hasAccessoryFilters(this.filterState()))
+
+  /**
+   * The uniqueIds that pass the search, type, room and status filters, worked out once per change rather than per
+   * tile per check. Null when none of those filters is set.
+   */
+  private readonly filterMatches = computed<ReadonlySet<string> | null>(() => {
+    const filters = this.filterState()
+    if (!hasAccessoryFilters(filters)) {
+      return null
+    }
+    const lowBatteryIds = this.$accessories.lowBatteryIds()
+    const matches = new Set<string>()
+    for (const room of this.$accessories.rooms()) {
+      for (const service of room.services) {
+        if (service.uniqueId && matchesAccessoryFilters(service, filters, {
+          roomName: room.name,
+          bridgeName: this.bridgeNameOf(service),
+          lowBatteryIds,
+        })) {
+          matches.add(service.uniqueId)
+        }
+      }
+    }
+    return matches
+  })
+
+  // Selecting many accessories to move, hide or show them at once. Works with filters on, unlike dragging.
+  public readonly selectionMode = signal(false)
+  public readonly selectedIds = signal<ReadonlySet<string>>(new Set())
+  public readonly moveTarget = signal('')
 
   // Getter/setter for dragula two-way binding
   public get rooms(): Array<{ name: string, isDefault?: boolean, services: ServiceTypeX[] }> {
@@ -300,6 +367,173 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
     }
   }
 
+  // ===== Filters =====
+
+  public toggleCategory(category: AccessoryCategory): void {
+    this.filterCategories.update(current => toggled(current, category))
+  }
+
+  public toggleRoomFilter(roomName: string): void {
+    this.filterRooms.update(current => toggled(current, roomName))
+  }
+
+  public toggleStatusFilter(status: AccessoryStatusFilter): void {
+    this.filterStatuses.update(current => toggled(current, status))
+  }
+
+  public clearFilters(): void {
+    this.filterText.set('')
+    this.filterCategories.set([])
+    this.filterRooms.set([])
+    this.filterStatuses.set([])
+  }
+
+  /**
+   * Whether to draw a room at all. With a filter set, a room with nothing that matches is left out, so a long
+   * house does not become a page of empty headings.
+   */
+  public roomVisible(room: { name: string, services: ServiceTypeX[] }): boolean {
+    if (this.manageLayoutMode) {
+      return true
+    }
+    if (this.filterRooms().length && !this.filterRooms().includes(room.name)) {
+      return false
+    }
+    if (this.filtersActive()) {
+      return room.services.some(service => this.shouldDisplayService(service))
+    }
+    return true
+  }
+
+  public shownCount(): number {
+    return this.rooms
+      .filter(room => this.roomVisible(room))
+      .reduce((total, room) => total + room.services.filter(service => this.shouldDisplayService(service)).length, 0)
+  }
+
+  public totalCount(): number {
+    return this.rooms.reduce((total, room) => total + room.services.length, 0)
+  }
+
+  // ===== The compact list =====
+
+  public setViewMode(mode: 'tiles' | 'list'): void {
+    this.$accessories.setViewMode(mode)
+  }
+
+  /** The list replaces the tiles everywhere but in manage layout mode, where tiles are what is dragged */
+  public showList(): boolean {
+    return this.viewMode() === 'list' && !this.manageLayoutMode
+  }
+
+  public displayName(service: ServiceTypeX): string {
+    return accessoryDisplayName(service)
+  }
+
+  public categoryOf(service: ServiceTypeX): AccessoryCategory {
+    return accessoryCategory(service)
+  }
+
+  public powerState(service: ServiceTypeX): 'on' | 'off' | undefined {
+    return accessoryPowerState(service)
+  }
+
+  public notResponding(service: ServiceTypeX): boolean {
+    return isNotResponding(service)
+  }
+
+  public lowBattery(service: ServiceTypeX): boolean {
+    return !!service.uniqueId && this.$accessories.lowBatteryIds().has(service.uniqueId)
+  }
+
+  public openInfo(service: ServiceTypeX): void {
+    void this.$accessories.showAccessoryInformation(service)
+  }
+
+  // ===== Selecting many =====
+
+  public toggleSelectionMode(): void {
+    const entering = !this.selectionMode()
+    if (entering && this.manageLayoutMode) {
+      this.toggleManageLayout()
+    }
+    this.selectionMode.set(entering)
+    this.selectedIds.set(new Set())
+  }
+
+  public isSelected(service: ServiceTypeX): boolean {
+    return !!service.uniqueId && this.selectedIds().has(service.uniqueId)
+  }
+
+  public toggleSelected(service: ServiceTypeX): void {
+    if (!service.uniqueId) {
+      return
+    }
+    const id = service.uniqueId
+    this.selectedIds.update((current) => {
+      const next = new Set(current)
+      if (next.has(id)) {
+        next.delete(id)
+      } else {
+        next.add(id)
+      }
+      return next
+    })
+  }
+
+  /** Select everything the filters leave on the page */
+  public selectAllShown(): void {
+    const ids = new Set(this.selectedIds())
+    for (const room of this.rooms) {
+      if (!this.roomVisible(room)) {
+        continue
+      }
+      for (const service of room.services) {
+        if (service.uniqueId && this.shouldDisplayService(service)) {
+          ids.add(service.uniqueId)
+        }
+      }
+    }
+    this.selectedIds.set(ids)
+  }
+
+  public clearSelection(): void {
+    this.selectedIds.set(new Set())
+  }
+
+  public moveSelected(): void {
+    const target = this.moveTarget()
+    const ids = this.selectedIds()
+    if (!target || !ids.size || !this.roomNames().includes(target)) {
+      return
+    }
+    this.$accessories.rooms.update(rooms => moveServicesToRoom(rooms, ids, target))
+    this.$accessories.saveLayout()
+    this.$toastr.success(this.$translate.instant('accessories.selection.moved', { count: ids.size, room: target }))
+    this.clearSelection()
+  }
+
+  public setSelectedHidden(hidden: boolean): void {
+    const ids = this.selectedIds()
+    if (!ids.size) {
+      return
+    }
+    this.$accessories.setServicesHidden(ids, hidden)
+    this.$toastr.success(this.$translate.instant(hidden ? 'accessories.selection.hidden' : 'accessories.selection.unhidden', { count: ids.size }))
+    this.clearSelection()
+  }
+
+  // ===== Sorting =====
+
+  public sortRoomBy(roomIndex: number, order: AccessorySortOrder): void {
+    const room = this.$accessories.rooms()[roomIndex]
+    if (!room) {
+      return
+    }
+    this.$accessories.rooms.update(rooms => sortRoom(rooms, room.name, order))
+    this.$accessories.saveLayout()
+  }
+
   public toggleLayoutLock(): void {
     this.layoutLocked.set(!this.layoutLocked())
   }
@@ -457,11 +691,15 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
       return false
     }
 
+    // Search, type, room and status
+    const matches = this.filterMatches()
+    if (matches && !matches.has(service.uniqueId!)) {
+      return false
+    }
+
     // Check bridge filter
     if (service.instance?.username) {
-      // Use custom name from mapping if available, otherwise fallback to instance.name
-      const customName = this.bridgeUsernameToNameMap.get(service.instance.username)
-      const bridgeName = customName || service.instance.name
+      const bridgeName = this.bridgeNameOf(service)
 
       const selected = this.selectedBridges()
 
@@ -482,6 +720,16 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
     }
 
     return true
+  }
+
+  /**
+   * The bridge an accessory is on: its custom name from the config if known, otherwise the name it reports
+   */
+  public bridgeNameOf(service: ServiceTypeX): string | undefined {
+    if (!service.instance?.username) {
+      return service.bridge?.name
+    }
+    return this.bridgeUsernameToNameMap.get(service.instance.username) || service.instance.name
   }
 
   /**
@@ -577,6 +825,10 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
     this.manageLayoutMode = !this.manageLayoutMode
 
     if (this.manageLayoutMode) {
+      // Dragging and selecting are two ways of arranging: only one at a time
+      this.selectionMode.set(false)
+      this.selectedIds.set(new Set())
+
       // Save current bridge selection
       const current = this.selectedBridges()
       this.previousBridgeSelection = current
@@ -600,4 +852,11 @@ export class AccessoriesComponent implements OnInit, OnDestroy {
       }
     }
   }
+}
+
+/** A list with the value added, or taken out if it was there */
+function toggled<T>(list: readonly T[], value: T): T[] {
+  return list.includes(value)
+    ? list.filter(item => item !== value)
+    : [...list, value]
 }
