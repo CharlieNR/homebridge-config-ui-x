@@ -110,3 +110,82 @@ a:hover {
     }
   }
 }
+
+// Search, filters, view and select, in one row that wraps on a phone
+.accessory-filter-bar,
+.accessory-selection-bar {
+  gap: 0.5rem;
+
+  .btn {
+    margin: 0;
+  }
+}
+
+.accessory-search {
+  flex: 1 1 14rem;
+  max-width: 22rem;
+}
+
+.accessory-move {
+  width: auto;
+  flex: 0 1 18rem;
+}
+
+.filter-on {
+  font-weight: 600;
+}
+
+// Stays in reach while scrolling a long house
+.accessory-selection-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 0.5rem 0.75rem;
+  border-radius: 5px;
+  background-color: var(--bs-body-bg, #ffffff);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+
+// In selection mode a tile is one big checkbox: the overlay takes the click, so nothing on the tile turns on or off
+.accessory-selectable {
+  position: relative;
+}
+
+.accessory-select-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 26px 18px;
+  border: 0;
+  background: transparent;
+  font-size: 1.4rem;
+  cursor: pointer;
+
+  @media (max-width: 575px) {
+    padding: 10px;
+  }
+}
+
+// The theme sets its colour through .primary-text, so the outline follows it in every theme
+.accessory-selected .accessory-select-overlay {
+  outline: 3px solid currentColor;
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+
+.accessory-list {
+  .list-group-item {
+    min-height: 3.5rem;
+  }
+}
+
+.accessory-list-selected {
+  background-color: rgba(127, 127, 127, 0.12);
+}
+
+.accessory-list-badges {
+  gap: 0.25rem;
+}

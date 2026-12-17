@@ -144,75 +144,407 @@
     </div>
   </div>
   @if (hasPlugins()) {
+    <div class="accessory-filter-bar d-flex flex-wrap align-items-center mb-3" role="search">
+      <div class="input-group accessory-search">
+        <span class="input-group-text"><i class="fas fa-magnifying-glass" aria-hidden="true"></i></span>
+        <input
+          type="search"
+          class="form-control"
+          [attr.aria-label]="'accessories.filter.search' | translate"
+          [placeholder]="'accessories.filter.search_placeholder' | translate"
+          [disabled]="manageLayoutMode"
+          [ngModel]="filterText()"
+          (ngModelChange)="filterText.set($event)"
+        />
+      </div>
+
+      <div ngbDropdown autoClose="outside" class="d-inline-block">
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          ngbDropdownToggle
+          [class.filter-on]="filterCategories().length"
+          [disabled]="manageLayoutMode"
+        >
+          {{ 'accessories.filter.type' | translate }}
+          @if (filterCategories().length) {
+            <span class="badge bg-primary ms-1">{{ filterCategories().length }}</span>
+          }
+        </button>
+        <div ngbDropdownMenu>
+          @for (category of categories; track category) {
+            <button
+              type="button"
+              ngbDropdownItem
+              [class.active]="filterCategories().includes(category)"
+              [attr.aria-pressed]="filterCategories().includes(category)"
+              (click)="toggleCategory(category)"
+            >
+              <span class="bridge-filter-check">
+                @if (filterCategories().includes(category)) {
+                  <i class="fas fa-check primary-text" aria-hidden="true"></i>
+                }
+              </span>
+              {{ `accessories.category.${category}` | translate }}
+            </button>
+          }
+        </div>
+      </div>
+
+      <div ngbDropdown autoClose="outside" class="d-inline-block">
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          ngbDropdownToggle
+          [class.filter-on]="filterRooms().length"
+          [disabled]="manageLayoutMode"
+        >
+          {{ 'accessories.filter.room' | translate }}
+          @if (filterRooms().length) {
+            <span class="badge bg-primary ms-1">{{ filterRooms().length }}</span>
+          }
+        </button>
+        <div ngbDropdownMenu>
+          @for (roomName of roomNames(); track roomName) {
+            <button
+              type="button"
+              ngbDropdownItem
+              [class.active]="filterRooms().includes(roomName)"
+              [attr.aria-pressed]="filterRooms().includes(roomName)"
+              (click)="toggleRoomFilter(roomName)"
+            >
+              <span class="bridge-filter-check">
+                @if (filterRooms().includes(roomName)) {
+                  <i class="fas fa-check primary-text" aria-hidden="true"></i>
+                }
+              </span>
+              {{ roomName }}
+            </button>
+          }
+        </div>
+      </div>
+
+      <div ngbDropdown autoClose="outside" class="d-inline-block">
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          ngbDropdownToggle
+          [class.filter-on]="filterStatuses().length"
+          [disabled]="manageLayoutMode"
+        >
+          {{ 'accessories.filter.status' | translate }}
+          @if (filterStatuses().length) {
+            <span class="badge bg-primary ms-1">{{ filterStatuses().length }}</span>
+          }
+        </button>
+        <div ngbDropdownMenu>
+          @for (status of statusFilters; track status) {
+            <button
+              type="button"
+              ngbDropdownItem
+              [class.active]="filterStatuses().includes(status)"
+              [attr.aria-pressed]="filterStatuses().includes(status)"
+              (click)="toggleStatusFilter(status)"
+            >
+              <span class="bridge-filter-check">
+                @if (filterStatuses().includes(status)) {
+                  <i class="fas fa-check primary-text" aria-hidden="true"></i>
+                }
+              </span>
+              {{ `accessories.status_filter.${status}` | translate }}
+            </button>
+          }
+        </div>
+      </div>
+
+      @if (filtersActive() && !manageLayoutMode) {
+        <button type="button" class="btn btn-link my-0 px-1" (click)="clearFilters()">
+          {{ 'accessories.filter.clear' | translate }}
+        </button>
+      }
+
+      <span class="small grey-text ms-auto" role="status">
+        @if (manageLayoutMode) {
+          {{ 'accessories.filter.off_while_arranging' | translate }}
+        } @else {
+          {{ 'accessories.filter.showing' | translate: { shown: shownCount(), total: totalCount() } }}
+        }
+      </span>
+
+      <div class="btn-group" role="group" [attr.aria-label]="'accessories.view.label' | translate">
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          container="body"
+          [class.active]="viewMode() === 'tiles'"
+          [attr.aria-pressed]="viewMode() === 'tiles'"
+          [attr.aria-label]="'accessories.view.tiles' | translate"
+          [ngbTooltip]="'accessories.view.tiles' | translate"
+          (click)="setViewMode('tiles')"
+        >
+          <i class="fas fa-table-cells-large" aria-hidden="true"></i>
+        </button>
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          container="body"
+          [class.active]="viewMode() === 'list'"
+          [attr.aria-pressed]="viewMode() === 'list'"
+          [attr.aria-label]="'accessories.view.list' | translate"
+          [ngbTooltip]="'accessories.view.list' | translate"
+          (click)="setViewMode('list')"
+        >
+          <i class="fas fa-list" aria-hidden="true"></i>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="btn btn-elegant my-0 me-0"
+        [class.active]="selectionMode()"
+        [attr.aria-pressed]="selectionMode()"
+        (click)="toggleSelectionMode()"
+      >
+        <i class="fas fa-list-check me-1" aria-hidden="true"></i>{{ 'accessories.selection.select' | translate }}
+      </button>
+    </div>
+
+    @if (selectionMode()) {
+      <div class="accessory-selection-bar d-flex flex-wrap align-items-center mb-3" role="toolbar">
+        <strong class="me-1">{{ 'accessories.selection.count' | translate: { count: selectedIds().size } }}</strong>
+        <button type="button" class="btn btn-link my-0 px-1" (click)="selectAllShown()">
+          {{ 'accessories.selection.select_all_shown' | translate }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-link my-0 px-1"
+          [disabled]="!selectedIds().size"
+          (click)="clearSelection()"
+        >
+          {{ 'accessories.selection.clear' | translate }}
+        </button>
+        <div class="input-group accessory-move">
+          <select
+            class="form-select"
+            [attr.aria-label]="'accessories.selection.move_to' | translate"
+            [ngModel]="moveTarget()"
+            (ngModelChange)="moveTarget.set($event)"
+          >
+            <option value="">{{ 'accessories.selection.move_to' | translate }}</option>
+            @for (roomName of roomNames(); track roomName) {
+              <option [value]="roomName">{{ roomName }}</option>
+            }
+          </select>
+          <button
+            type="button"
+            class="btn btn-primary my-0"
+            [disabled]="!selectedIds().size || !moveTarget()"
+            (click)="moveSelected()"
+          >
+            {{ 'accessories.selection.move' | translate }}
+          </button>
+        </div>
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          [disabled]="!selectedIds().size"
+          (click)="setSelectedHidden(true)"
+        >
+          <i class="fas fa-eye-slash me-1" aria-hidden="true"></i>{{ 'accessories.selection.hide' | translate }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-elegant my-0"
+          [disabled]="!selectedIds().size"
+          (click)="setSelectedHidden(false)"
+        >
+          <i class="fas fa-eye me-1" aria-hidden="true"></i>{{ 'accessories.selection.unhide' | translate }}
+        </button>
+        <button type="button" class="btn btn-primary my-0 ms-auto me-0" (click)="toggleSelectionMode()">
+          {{ 'accessories.selection.done' | translate }}
+        </button>
+      </div>
+    }
+
+    @if (filtersActive() && !manageLayoutMode && shownCount() === 0) {
+      <p class="text-center grey-text my-5">{{ 'accessories.filter.no_matches' | translate }}</p>
+    }
+
     <div dragula="rooms-bag" [(dragulaModel)]="rooms">
       @for (room of rooms; track room.name) {
+        <!-- One element per room whatever the filters, so dragula's model and the DOM stay 1-to-1 (#2790) -->
         <div>
-          @if (!layoutLocked() || room.services.length) {
-            <div class="row">
-              <div class="col-md-12 d-flex align-items-center">
-                <h5
-                  class="primary-text drag-handle room-title m-0 mb-1 mb-sm-0 flex-grow-1"
-                  [class.cursor-move]="!layoutLocked()"
-                >
-                  {{ room.name }}
-                </h5>
-                <button
-                  type="button"
-                  class="btn btn-elegant ms-2"
-                  container="body"
-                  placement="bottom"
-                  triggers="hover"
-                  [openDelay]="150"
-                  [ngbTooltip]="'accessories.button_edit_room' | translate"
-                  [attr.aria-label]="'accessories.button_edit_room' | translate"
-                  [class.edit-room-hidden]="layoutLocked()"
-                  (click)="editRoom($index)"
-                >
-                  <i class="fas fa-cog" aria-hidden="true"></i>
-                </button>
-              </div>
-            </div>
-          }
-          <div class="row mb-4">
-            @if (room.services.length) {
-              <div
-                class="col-md-12 d-flex flex-wrap noselect services-bag"
-                dragula="services-bag"
-                [dragulaModel]="room.services"
-                (dragulaModelChange)="onServicesReorder(room, $event)"
-              >
-                @for (service of room.services; track service.uniqueId) {
-                  @if (shouldDisplayService(service)) {
-                    <div class="accessory-item accessory-tab">
-                      <app-accessory-tile [service]="service" />
+          @if (roomVisible(room)) {
+            @if (!layoutLocked() || room.services.length) {
+              <div class="row">
+                <div class="col-md-12 d-flex align-items-center">
+                  <h5
+                    class="primary-text drag-handle room-title m-0 mb-1 mb-sm-0 flex-grow-1"
+                    [class.cursor-move]="!layoutLocked()"
+                  >
+                    {{ room.name }}
+                  </h5>
+                  @if (room.services.length > 1) {
+                    <div
+                      ngbDropdown
+                      placement="bottom-end"
+                      class="d-inline-block"
+                      [class.edit-room-hidden]="layoutLocked()"
+                    >
+                      <button
+                        type="button"
+                        class="btn btn-elegant ms-2"
+                        ngbDropdownToggle
+                        [attr.aria-label]="`${('accessories.sort.label' | translate)}: ${room.name}`"
+                      >
+                        <i class="fas fa-arrow-down-a-z" aria-hidden="true"></i>
+                      </button>
+                      <div ngbDropdownMenu>
+                        <button type="button" ngbDropdownItem (click)="sortRoomBy($index, 'name')">
+                          {{ 'accessories.sort.by_name' | translate }}
+                        </button>
+                        <button type="button" ngbDropdownItem (click)="sortRoomBy($index, 'type')">
+                          {{ 'accessories.sort.by_type' | translate }}
+                        </button>
+                      </div>
                     </div>
                   }
+                  <button
+                    type="button"
+                    class="btn btn-elegant ms-2"
+                    container="body"
+                    placement="bottom"
+                    triggers="hover"
+                    [openDelay]="150"
+                    [ngbTooltip]="'accessories.button_edit_room' | translate"
+                    [attr.aria-label]="'accessories.button_edit_room' | translate"
+                    [class.edit-room-hidden]="layoutLocked()"
+                    (click)="editRoom($index)"
+                  >
+                    <i class="fas fa-cog" aria-hidden="true"></i>
+                  </button>
+                </div>
+              </div>
+            }
+            @if (showList()) {
+              <ul class="list-group list-group-box accessory-list mb-4">
+                @for (service of room.services; track service.uniqueId) {
+                  @if (shouldDisplayService(service)) {
+                    <li
+                      class="list-group-item d-flex align-items-center"
+                      [class.accessory-list-selected]="isSelected(service)"
+                    >
+                      @if (selectionMode()) {
+                        <input
+                          type="checkbox"
+                          class="form-check-input mt-0 me-3 flex-shrink-0"
+                          [checked]="isSelected(service)"
+                          [attr.aria-label]="`${('accessories.selection.select_one' | translate)}: ${displayName(service)}`"
+                          (change)="toggleSelected(service)"
+                        />
+                      }
+                      <div class="flex-grow-1 text-truncate">
+                        <span>{{ displayName(service) }}</span>
+                        <br />
+                        <small class="grey-text">
+                          {{ `accessories.category.${categoryOf(service)}` | translate }}
+                          @if (bridgeNameOf(service)) {
+                            · {{ bridgeNameOf(service) }}
+                          }
+                        </small>
+                      </div>
+                      <span class="d-flex flex-wrap justify-content-end ms-2 accessory-list-badges">
+                        @if (powerState(service) === 'on') {
+                          <span class="badge bg-success">{{ 'accessories.status_filter.on' | translate }}</span>
+                        } @else if (powerState(service) === 'off') {
+                          <span class="badge bg-secondary">{{ 'accessories.status_filter.off' | translate }}</span>
+                        }
+                        @if (service.hidden) {
+                          <span class="badge bg-dark">
+                            <i class="fas fa-eye-slash me-1" aria-hidden="true"></i
+                            >{{ 'accessories.list.hidden' | translate }}
+                          </span>
+                        }
+                        @if (lowBattery(service)) {
+                          <span class="badge bg-warning text-dark">{{ 'accessories.low_battery' | translate }}</span>
+                        }
+                        @if (notResponding(service)) {
+                          <span class="badge bg-danger">{{ 'accessories.not_responding' | translate }}</span>
+                        }
+                      </span>
+                      <button
+                        type="button"
+                        class="btn btn-elegant btn-sm my-0 ms-2 me-0"
+                        [attr.aria-label]="`${('form.button_edit' | translate)} ${displayName(service)}`"
+                        (click)="openInfo(service)"
+                      >
+                        <i class="fas fa-bars" aria-hidden="true"></i>
+                      </button>
+                    </li>
+                  }
                 }
-                @if (!manageLayoutMode) {
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
-                  <div class="accessory-box accessory-box-placeholder no-drag"></div>
+              </ul>
+            } @else {
+              <div class="row mb-4">
+                @if (room.services.length) {
+                  <div
+                    class="col-md-12 d-flex flex-wrap noselect services-bag"
+                    dragula="services-bag"
+                    [dragulaModel]="room.services"
+                    (dragulaModelChange)="onServicesReorder(room, $event)"
+                  >
+                    @for (service of room.services; track service.uniqueId) {
+                      @if (shouldDisplayService(service)) {
+                        <div
+                          class="accessory-item accessory-tab"
+                          [class.accessory-selectable]="selectionMode()"
+                          [class.accessory-selected]="isSelected(service)"
+                        >
+                          <app-accessory-tile [service]="service" />
+                          @if (selectionMode()) {
+                            <button
+                              type="button"
+                              class="accessory-select-overlay"
+                              [class.primary-text]="isSelected(service)"
+                              [attr.aria-pressed]="isSelected(service)"
+                              [attr.aria-label]="`${('accessories.selection.select_one' | translate)}: ${displayName(service)}`"
+                              (click)="toggleSelected(service)"
+                            >
+                              <i
+                                aria-hidden="true"
+                                [class]="isSelected(service) ? 'fas fa-square-check primary-text' : 'far fa-square'"
+                              ></i>
+                            </button>
+                          }
+                        </div>
+                      }
+                    }
+                    @if (!manageLayoutMode) {
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                      <div class="accessory-box accessory-box-placeholder no-drag"></div>
+                    }
+                  </div>
+                }
+                @if (!room.services.length && !layoutLocked()) {
+                  <div
+                    class="col-md-12 d-flex flex-wrap noselect"
+                    dragula="services-bag"
+                    [dragulaModel]="room.services"
+                    (dragulaModelChange)="onServicesReorder(room, $event)"
+                  >
+                    <app-drag-here-placeholder class="no-drag" />
+                  </div>
                 }
               </div>
             }
-            @if (!room.services.length && !layoutLocked()) {
-              <div
-                class="col-md-12 d-flex flex-wrap noselect"
-                dragula="services-bag"
-                [dragulaModel]="room.services"
-                (dragulaModelChange)="onServicesReorder(room, $event)"
-              >
-                <app-drag-here-placeholder class="no-drag" />
-              </div>
-            }
-          </div>
+          }
         </div>
       }
     </div>
