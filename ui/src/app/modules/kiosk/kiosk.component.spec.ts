@@ -1,257 +1,462 @@
-import type { FakeAuth, FakeIoNamespace, FakeSettings, FakeWs } from '@/testing'
+import type { ComponentFixture } from '@angular/core/testing'
 
-import { NO_ERRORS_SCHEMA } from '@angular/core'
-import { ComponentFixture, TestBed } from '@angular/core/testing'
-import { ActivatedRoute, convertToParamMap, ParamMap, provideRouter, Router } from '@angular/router'
-import { TranslatePipe } from '@ngx-translate/core'
-import { BehaviorSubject } from 'rxjs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TestBed } from '@angular/core/testing'
+import { ActivatedRoute, provideRouter, Router } from '@angular/router'
+import { NgbModal } from '@ng-bootstrap/ng-bootstrap/modal'
+import { ToastrService } from 'ngx-toastr'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { KIOSK_SESSION_CHECK_MS, KioskComponent } from '@/app/modules/kiosk/kiosk.component'
-import { fakeWs, locationReload, makeAuth, makeSettings, toastrStub } from '@/testing'
-import { provideFakes, provideTestTranslate } from '@/testing/providers'
+import { AccessoriesService } from '@/app/core/accessories/accessories.service'
+import { AuthHelperService } from '@/app/core/auth/auth-helper.service'
+import { AuthService } from '@/app/core/auth/auth.service'
+import { WsService } from '@/app/core/communication/ws.service'
+import { SettingsService } from '@/app/core/ui/settings.service'
+import { provideTestTranslate } from '@/testing/providers'
 
-/**
- * A kiosk screen: one dashboard, full screen, for a wall tablet.
- *
- * The page asks the server for the dashboard in its URL and shows whatever comes back read-only, with the same
- * widget rules as the status page. The server decides whether this user may open it; the page only has to tell a
- * refused dashboard apart from a failure, keep the session going while nobody touches the screen, and pick the
- * dashboard up again after a reconnect.
- */
+import { KIOSK_SETTINGS_KEY } from './kiosk-settings'
+import { KioskComponent } from './kiosk.component'
+
+type Handler = (...args: any[]) => void
+
+/** A socket that records its listeners so a test can fire the events itself */
+function fakeSocket() {
+  const handlers = new Map<string, Handler[]>()
+  return {
+    connected: true,
+    on: vi.fn((event: string, handler: Handler) => {
+      handlers.set(event, [
+        ...(handlers.get(event) ?? []),
+        handler,
+      ])
+    }),
+    off: vi.fn((event: string, handler: Handler) => {
+      handlers.set(event, (handlers.get(event) ?? []).filter(entry => entry !== handler))
+    }),
+    fire(event: string) {
+      ;(handlers.get(event) ?? []).forEach(handler => handler())
+    },
+  }
+}
+
 describe('kioskComponent', () => {
   let fixture: ComponentFixture<KioskComponent>
-  let ws: FakeWs
-  let io: FakeIoNamespace
-  let auth: FakeAuth
-  let settings: FakeSettings
-  let params: BehaviorSubject<ParamMap>
+  let socket: ReturnType<typeof fakeSocket>
+  let setValue: ReturnType<typeof vi.fn>
+  let accessories: any
+  let modal: { open: ReturnType<typeof vi.fn> }
+  let settings: { lightingMode: string, setLightingMode: ReturnType<typeof vi.fn> }
+  let authHelper: { isAuthenticated: ReturnType<typeof vi.fn> }
+  let auth: { checkAndRefreshIfNeeded: ReturnType<typeof vi.fn> }
+  let toastr: { success: ReturnType<typeof vi.fn>, error: ReturnType<typeof vi.fn> }
 
-  const widget = (component: string, overrides: Record<string, any> = {}) => ({
-    x: 0,
-    y: 0,
-    cols: 5,
-    rows: 5,
-    component,
-    mobileOrder: 0,
-    ...overrides,
-  })
-
-  async function settle() {
-    for (let tick = 0; tick < 10; tick += 1) {
-      await Promise.resolve()
+  function services() {
+    return {
+      lamp: {
+        uniqueId: 'lamp',
+        serviceName: 'Desk lamp',
+        type: 'Lightbulb',
+        values: { On: false },
+        getCharacteristic: vi.fn(() => ({ setValue })),
+      },
+      ceiling: {
+        uniqueId: 'ceiling',
+        serviceName: 'Ceiling light',
+        type: 'Lightbulb',
+        values: { On: true },
+        getCharacteristic: vi.fn(() => ({ setValue })),
+      },
+      lock: {
+        uniqueId: 'lock',
+        serviceName: 'Front door',
+        type: 'LockMechanism',
+        values: { LockCurrentState: 1, LockTargetState: 1 },
+        getCharacteristic: vi.fn(() => ({ setValue })),
+      },
     }
-    fixture.detectChanges()
   }
 
-  async function open(options: {
-    slug?: string
-    admin?: boolean
-    response?: any
-    connected?: boolean
-  } = {}) {
-    TestBed.resetTestingModule()
-    ws = fakeWs()
-    io = ws.namespace('status', { connected: options.connected ?? true })
-    io.socket.respondTo('get-kiosk-dashboard', options.response ?? {
-      id: 'hall-id',
-      name: 'Hall',
-      slug: 'hall',
-      layout: [
-        widget('ClockWidgetComponent'),
-      ],
-    })
-    auth = makeAuth({
-      user: { admin: options.admin ?? false },
-    })
-    settings = makeSettings({
-      env: { enableAccessories: true, featureFlags: {} },
-    })
-    params = new BehaviorSubject(convertToParamMap(options.slug
-      ? { slug: options.slug }
-      : {}))
+  function setup(query: Record<string, string | string[]> = {}) {
+    const list = services()
+    const rooms = [
+      {
+        name: 'Kitchen',
+        services: [list.lamp, list.ceiling, list.lock],
+      },
+    ]
+    accessories = {
+      rooms: () => rooms,
+      hapReadyForControl: true,
+      matterReadyForControl: true,
+      start: vi.fn(async () => {}),
+      stop: vi.fn(),
+      showAccessoryInformation: vi.fn(async () => true),
+      filterContext: vi.fn(() => ({
+        labels: new Map(),
+        floors: [],
+      })),
+    }
 
     TestBed.configureTestingModule({
+      imports: [KioskComponent],
       providers: [
-        provideRouter([]),
         provideTestTranslate(),
-        provideFakes({
-          ws,
-          auth,
-          settings,
-          toastr: toastrStub(),
-        }),
+        provideRouter([]),
         {
           provide: ActivatedRoute,
-          useValue: { paramMap: params },
+          useValue: {
+            snapshot: {
+              queryParams: query,
+            },
+          },
         },
+        { provide: AccessoriesService, useValue: accessories },
+        {
+          provide: WsService,
+          useValue: {
+            getExistingNamespace: vi.fn(() => ({ socket })),
+          },
+        },
+        { provide: AuthService, useValue: auth },
+        { provide: AuthHelperService, useValue: authHelper },
+        { provide: SettingsService, useValue: settings },
+        { provide: NgbModal, useValue: modal },
+        { provide: ToastrService, useValue: toastr },
       ],
-    })
-    // The grid is gridster's, and every widget has its own spec
-    TestBed.overrideComponent(KioskComponent, {
-      set: {
-        imports: [TranslatePipe],
-        schemas: [NO_ERRORS_SCHEMA],
-      },
     })
 
     fixture = TestBed.createComponent(KioskComponent)
     fixture.detectChanges()
-    await settle()
-    return fixture.componentInstance
+    return fixture
   }
 
-  afterEach(() => {
-    fixture?.destroy()
-    vi.useRealTimers()
-    locationReload.mockClear()
-  })
+  /** Let the start-up promise settle, then draw again */
+  async function settle() {
+    await fixture.whenStable()
+    fixture.detectChanges()
+  }
 
-  const kioskRequests = () => io.requests.filter(request => request.resource === 'get-kiosk-dashboard')
+  function text(): string {
+    return fixture.nativeElement.textContent as string
+  }
 
-  it('asks for the dashboard in its url and shows it', async () => {
-    const page = await open({ slug: 'hall' })
+  function tileFor(name: string): HTMLElement {
+    return [
+      ...fixture.nativeElement.querySelectorAll('.kiosk-tile'),
+    ]
+      .find((tile: any) => tile.textContent.includes(name)) as HTMLElement
+  }
 
-    expect(kioskRequests().map(request => request.payload)).toEqual([
-      { slug: 'hall' },
-    ])
-    expect(page.state()).toBe('ready')
-    expect(page.dashboardName()).toBe('Hall')
-    expect(page.widgets().map(item => item.component)).toEqual(['ClockWidgetComponent'])
-    expect(page.widgets()[0].draggable).toBe(false)
-    expect(settings.setPageTitle).toHaveBeenCalledWith('Hall')
-  })
-
-  it('asks for the user\'s own dashboard at /kiosk', async () => {
-    await open()
-    expect(kioskRequests().map(request => request.payload)).toEqual([
-      { slug: undefined },
-    ])
-  })
-
-  it('names the default dashboard in the user\'s language', async () => {
-    const page = await open({
-      response: {
-        id: 'default',
-        name: '',
-        slug: 'default',
-        layout: [
-          widget('ClockWidgetComponent'),
-        ],
-      },
-    })
-    expect(page.dashboardName()).toBe('status.dashboards.default_name')
-  })
-
-  it('leaves out the terminal for a user who is not an admin, as the status page does', async () => {
-    const page = await open({
-      response: {
-        id: 'x',
-        name: 'X',
-        slug: 'x',
-        layout: [
-          widget('TerminalWidgetComponent'),
-          widget('ClockWidgetComponent'),
-        ],
-      },
-    })
-    expect(page.widgets().map(item => item.component)).toEqual(['ClockWidgetComponent'])
-  })
-
-  it('says a dashboard it may not open is not available, rather than failing', async () => {
-    const page = await open({
-      slug: 'office',
-      response: { error: 'Dashboard not found.' },
-    })
-    expect(page.state()).toBe('not-found')
-    expect(fixture.nativeElement.textContent).toContain('kiosk.not_found_title')
-  })
-
-  it('shows a failure that is not a refusal as an error', async () => {
-    const page = await open({
-      response: { error: 'boom' },
-    })
-    expect(page.state()).toBe('error')
-  })
-
-  it('never saves a widget\'s own changes', async () => {
-    const page = await open()
-    page.widgets()[0].$saveWidgetsEvent.next(undefined)
-    await settle()
-    expect(io.requests.map(request => request.resource)).not.toContain('set-dashboard-layout')
-  })
-
-  it('loads the dashboard again on reconnect, so changes made meanwhile show', async () => {
-    const page = await open({ slug: 'hall', connected: false })
-    expect(kioskRequests()).toHaveLength(0)
-
-    io.markConnected()
-    await settle()
-    io.socket.fire('disconnect')
-    expect(page.connected()).toBe(false)
-    io.markConnected()
-    await settle()
-
-    expect(kioskRequests()).toHaveLength(2)
-    expect(page.connected()).toBe(true)
-  })
-
-  it('follows the url to another dashboard without being rebuilt', async () => {
-    await open({ slug: 'hall' })
-    params.next(convertToParamMap({ slug: 'kitchen' }))
-    await settle()
-    expect(kioskRequests().map(request => request.payload)).toEqual([
-      { slug: 'hall' },
-      { slug: 'kitchen' },
-    ])
-  })
-
-  it('reloads after a ui update, so a screen left running does not keep old code', async () => {
-    await open()
-    io.socket.fire('homebridge-status', { packageVersion: '99.0.0' })
-    expect(locationReload).toHaveBeenCalled()
-  })
-
-  it('keeps the session going while it runs, and stops when it is closed', async () => {
-    vi.useFakeTimers()
-    await open()
-    vi.advanceTimersByTime(KIOSK_SESSION_CHECK_MS * 2)
-    expect(auth.checkAndRefreshIfNeeded).toHaveBeenCalledTimes(2)
-
-    fixture.destroy()
-    vi.advanceTimersByTime(KIOSK_SESSION_CHECK_MS * 2)
-    expect(auth.checkAndRefreshIfNeeded).toHaveBeenCalledTimes(2)
-    expect(io.end).toHaveBeenCalled()
-  })
-
-  it('goes back to the status page when left', async () => {
-    const page = await open()
-    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true)
-    page.exitKiosk()
-    expect(navigate).toHaveBeenCalledWith(['/'])
-  })
-
-  it('follows the browser going in and out of full screen', async () => {
-    const page = await open()
-    const element = Object.getOwnPropertyDescriptor(Document.prototype, 'fullscreenElement')
-    let current: Element | null = document.body
-    Object.defineProperty(document, 'fullscreenElement', {
-      configurable: true,
-      get: () => current,
-    })
-
-    try {
-      document.dispatchEvent(new Event('fullscreenchange'))
-      expect(page.isFullscreen()).toBe(true)
-
-      current = null
-      document.dispatchEvent(new Event('fullscreenchange'))
-      expect(page.isFullscreen()).toBe(false)
-    } finally {
-      delete (document as any).fullscreenElement
-      if (element) {
-        Object.defineProperty(Document.prototype, 'fullscreenElement', element)
-      }
+  beforeEach(() => {
+    localStorage.clear()
+    socket = fakeSocket()
+    setValue = vi.fn(async () => {})
+    modal = {
+      open: vi.fn(() => ({
+        result: Promise.resolve('confirm'),
+      })),
     }
+    settings = {
+      lightingMode: 'auto',
+      setLightingMode: vi.fn(),
+    }
+    authHelper = {
+      isAuthenticated: vi.fn(async () => true),
+    }
+    auth = {
+      checkAndRefreshIfNeeded: vi.fn(async () => {}),
+    }
+    toastr = {
+      success: vi.fn(),
+      error: vi.fn(),
+    }
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    sessionStorage.clear()
+    delete (navigator as any).wakeLock
+  })
+
+  describe('rendering', () => {
+    it('renders the scope services grouped by room, leaving out the ones outside it', async () => {
+      setup({ category: 'lights' })
+      await settle()
+
+      expect(accessories.start).toHaveBeenCalled()
+      expect(text()).toContain('Kitchen')
+      expect(text()).toContain('Desk lamp')
+      expect(text()).toContain('Ceiling light')
+      expect(text()).not.toContain('Front door')
+    })
+
+    it('shows the scope name and a clock that is not announced', async () => {
+      setup({ room: 'Kitchen', category: 'lights' })
+      await settle()
+
+      expect(fixture.nativeElement.querySelector('.kiosk-view-name').textContent).toContain('Kitchen')
+      expect(fixture.nativeElement.querySelector('time.kiosk-clock').getAttribute('aria-live')).toBe('off')
+    })
+
+    it('shows every accessory, under the all-accessories name, when the link names no scope', async () => {
+      setup()
+      await settle()
+
+      expect(fixture.nativeElement.querySelector('.kiosk-view-name').textContent).toContain('kiosk.scope_all')
+      expect(text()).toContain('Desk lamp')
+      expect(text()).toContain('Front door')
+    })
+
+    it('reads repeated scope params, so a room name may contain a comma', async () => {
+      setup({
+        room: ['Hall', 'Kitchen, Upper'],
+      })
+      await settle()
+
+      expect(fixture.nativeElement.querySelector('.kiosk-view-name').textContent).toContain('Hall · Kitchen, Upper')
+    })
+
+    it('opens the details modal from the body of a tile', async () => {
+      setup()
+      await settle()
+
+      ;(tileFor('Desk lamp').querySelector('.kiosk-tile-body') as HTMLButtonElement).click()
+      expect(accessories.showAccessoryInformation).toHaveBeenCalledWith(expect.objectContaining({ uniqueId: 'lamp' }))
+    })
+
+    it('toggles a light from its icon without asking', async () => {
+      setup()
+      await settle()
+
+      ;(tileFor('Desk lamp').querySelector('.kiosk-tile-icon') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(setValue).toHaveBeenCalledWith(true))
+      expect(modal.open).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('sensitive devices', () => {
+    it('shows a lock read only, with its icon and body disabled, by default', async () => {
+      setup()
+      await settle()
+
+      const tile = tileFor('Front door')
+      expect(tile.querySelector('.kiosk-lock-badge')).not.toBeNull()
+      expect((tile.querySelector('.kiosk-tile-icon') as HTMLButtonElement).disabled).toBe(true)
+      expect((tile.querySelector('.kiosk-tile-body') as HTMLButtonElement).disabled).toBe(true)
+
+      ;(tile.querySelector('.kiosk-tile-icon') as HTMLButtonElement).click()
+      await settle()
+      expect(modal.open).not.toHaveBeenCalled()
+      expect(setValue).not.toHaveBeenCalled()
+    })
+
+    it('asks to confirm each change once the tablet allows sensitive devices, and changes on confirm', async () => {
+      localStorage.setItem(KIOSK_SETTINGS_KEY, JSON.stringify({
+        '': { allowSensitive: true },
+      }))
+      setup()
+      await settle()
+
+      const icon = tileFor('Front door').querySelector('.kiosk-tile-icon') as HTMLButtonElement
+      expect(icon.disabled).toBe(false)
+      icon.click()
+
+      expect(modal.open).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(setValue).toHaveBeenCalledWith(0))
+    })
+
+    it('does not change a sensitive device when the confirm is cancelled', async () => {
+      localStorage.setItem(KIOSK_SETTINGS_KEY, JSON.stringify({
+        '': { allowSensitive: true },
+      }))
+      modal.open.mockImplementation(() => ({
+        result: Promise.reject(new Error('dismiss')),
+      }))
+      setup()
+      await settle()
+
+      ;(tileFor('Front door').querySelector('.kiosk-tile-icon') as HTMLButtonElement).click()
+      await settle()
+      expect(modal.open).toHaveBeenCalledTimes(1)
+      expect(setValue).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('exit and settings', () => {
+    it('opens the panel after a long press, and goes back to Accessories on exit', async () => {
+      vi.useFakeTimers()
+      setup()
+      await settle()
+
+      const component = fixture.componentInstance as any
+      component.pressStart()
+      vi.advanceTimersByTime(1499)
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-panel')).toBeNull()
+
+      vi.advanceTimersByTime(1)
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-panel')).not.toBeNull()
+
+      const router = TestBed.inject(Router)
+      const navigate = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true)
+      ;(fixture.nativeElement.querySelector('.kiosk-panel .btn-danger') as HTMLButtonElement).click()
+      expect(navigate).toHaveBeenCalledWith('/accessories')
+    })
+
+    it('does not open the panel when the top bar is only tapped', async () => {
+      vi.useFakeTimers()
+      setup()
+      await settle()
+
+      const component = fixture.componentInstance as any
+      component.pressStart()
+      vi.advanceTimersByTime(300)
+      component.pressCancel()
+      vi.advanceTimersByTime(2000)
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-panel')).toBeNull()
+    })
+
+    it('requires the exit PIN before the panel, and only opens it with the right PIN', async () => {
+      vi.useFakeTimers()
+      localStorage.setItem(KIOSK_SETTINGS_KEY, JSON.stringify({
+        '': { pin: '1234' },
+      }))
+      setup()
+      await settle()
+
+      const component = fixture.componentInstance as any
+      component.pressStart()
+      vi.advanceTimersByTime(1500)
+      fixture.detectChanges()
+
+      expect(fixture.nativeElement.querySelector('.kiosk-panel .btn-danger')).toBeNull()
+      expect(fixture.nativeElement.querySelector('#kiosk-pin-entry')).not.toBeNull()
+
+      component.pinEntry.set('0000')
+      component.unlock()
+      fixture.detectChanges()
+      expect(text()).toContain('kiosk.panel.pin_wrong')
+      expect(fixture.nativeElement.querySelector('.kiosk-panel .btn-danger')).toBeNull()
+
+      component.pinEntry.set('1234')
+      component.unlock()
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-panel .btn-danger')).not.toBeNull()
+    })
+
+    it('stores settings per scope in local storage, and keeps working when storage throws', async () => {
+      setup({ category: 'lights' })
+      await settle()
+
+      const component = fixture.componentInstance as any
+      component.setTheme('light')
+      expect(JSON.parse(localStorage.getItem(KIOSK_SETTINGS_KEY)!)).toEqual({
+        'category=lights': { allowSensitive: false, theme: 'light' },
+      })
+      expect(settings.setLightingMode).toHaveBeenLastCalledWith('light', 'user')
+    })
+
+    it('still works, with the defaults, when storage is unavailable', async () => {
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+        throw new Error('blocked')
+      })
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('blocked')
+      })
+      setup()
+      await settle()
+
+      expect(text()).toContain('Desk lamp')
+      const component = fixture.componentInstance as any
+      expect(() => component.setTheme('light')).not.toThrow()
+      expect(component.settings().theme).toBe('light')
+    })
+
+    it('applies the dark theme while open, and restores the previous theme on exit', async () => {
+      settings.lightingMode = 'light'
+      setup()
+      await settle()
+
+      expect(settings.setLightingMode).toHaveBeenCalledWith('dark', 'user')
+      fixture.destroy()
+      expect(settings.setLightingMode).toHaveBeenLastCalledWith('light', 'user')
+      expect(accessories.stop).toHaveBeenCalled()
+    })
+  })
+
+  describe('screen wake lock', () => {
+    it('does nothing when the Screen Wake Lock API is not available', async () => {
+      expect((navigator as any).wakeLock).toBeUndefined()
+      expect(() => setup()).not.toThrow()
+      await settle()
+      expect(text()).toContain('Desk lamp')
+    })
+
+    it('requests the screen lock, and asks again when the tab becomes visible', async () => {
+      const sentinel = {
+        released: false,
+        release: vi.fn(async () => {}),
+      }
+      const request = vi.fn(async () => sentinel)
+      Object.defineProperty(navigator, 'wakeLock', {
+        configurable: true,
+        value: { request },
+      })
+      let visibility = 'visible'
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility as Document['visibilityState'])
+
+      setup()
+      await settle()
+      expect(request).toHaveBeenCalledWith('screen')
+
+      sentinel.released = true
+      visibility = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+
+      fixture.destroy()
+      expect(sentinel.release).toHaveBeenCalled()
+    })
+  })
+
+  describe('connection', () => {
+    it('shows a reconnecting banner while the socket is down, and hides it on reconnect', async () => {
+      setup()
+      await settle()
+      expect(fixture.nativeElement.querySelector('.kiosk-banner')).toBeNull()
+
+      socket.fire('disconnect')
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-banner').textContent).toContain('kiosk.reconnecting')
+
+      socket.fire('connect')
+      fixture.detectChanges()
+      expect(fixture.nativeElement.querySelector('.kiosk-banner')).toBeNull()
+    })
+
+    it('sends an expired session to login, with a return to this kiosk', async () => {
+      setup({ room: 'Kitchen' })
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true)
+      await settle()
+
+      authHelper.isAuthenticated.mockResolvedValue(false)
+      socket.fire('connect_error')
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login'))
+      expect(sessionStorage.getItem('target_route')).toBe('/kiosk?room=Kitchen')
+    })
+
+    it('keeps the session when the socket drops but the token is still good', async () => {
+      setup()
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true)
+      await settle()
+
+      socket.fire('disconnect')
+      await settle()
+      expect(navigate).not.toHaveBeenCalled()
+    })
   })
 })

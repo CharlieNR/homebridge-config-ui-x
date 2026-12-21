@@ -46,7 +46,7 @@ describe('dashboardManagerComponent', () => {
     },
   ]
 
-  let overview: { defaultId: string, dashboards: any[], assignments: Record<string, string>, kioskAccess: Record<string, string[]> }
+  let overview: { defaultId: string, dashboards: any[], assignments: Record<string, string> }
 
   async function settle() {
     for (let tick = 0; tick < 10; tick += 1) {
@@ -60,29 +60,10 @@ describe('dashboardManagerComponent', () => {
     overview = {
       defaultId: 'default',
       dashboards: [
-        {
-          id: 'default',
-          name: '',
-          slug: 'default',
-          widgets: 3,
-        },
-        {
-          id: 'kiosk-id',
-          name: 'Kiosk',
-          slug: 'kiosk',
-          widgets: 1,
-        },
-        {
-          id: 'hall-id',
-          name: 'Hall',
-          slug: 'hall',
-          widgets: 1,
-        },
+        { id: 'default', name: '', widgets: 3 },
+        { id: 'kiosk-id', name: 'Kiosk', widgets: 1 },
       ],
       assignments: { kiosk: 'kiosk-id' },
-      kioskAccess: {
-        kiosk: ['hall-id'],
-      },
     }
     api = fakeApi().respond('get', '/users', users)
     ws = fakeWs()
@@ -114,7 +95,7 @@ describe('dashboardManagerComponent', () => {
     const manager = await open()
 
     expect(manager.loading()).toBe(false)
-    expect(manager.dashboards().map(d => d.id)).toEqual(['default', 'kiosk-id', 'hall-id'])
+    expect(manager.dashboards().map(d => d.id)).toEqual(['default', 'kiosk-id'])
     expect(manager.users().map(u => u.username)).toEqual(['admin', 'kiosk', 'guest'])
     expect(manager.assignmentFor('kiosk')).toBe('kiosk-id')
     expect(manager.assignmentFor('guest')).toBe('default')
@@ -198,7 +179,6 @@ describe('dashboardManagerComponent', () => {
     const manager = await open()
     io.socket.respondTo('delete-dashboard', () => {
       overview.dashboards.splice(1, 1)
-      overview.kioskAccess = {}
       overview.assignments = {}
       return { status: 'ok' }
     })
@@ -210,7 +190,7 @@ describe('dashboardManagerComponent', () => {
     expect(io.socket.payloadsFor('delete-dashboard')).toEqual([
       { id: 'kiosk-id' },
     ])
-    expect(manager.dashboards().map(d => d.id)).toEqual(['default', 'hall-id'])
+    expect(manager.dashboards().map(d => d.id)).toEqual(['default'])
     expect(manager.assignmentFor('kiosk')).toBe('default')
   })
 
@@ -232,9 +212,6 @@ describe('dashboardManagerComponent', () => {
     expect(io.socket.payloadsFor('set-dashboard-assignments')).toEqual([
       {
         assignments: { guest: 'kiosk-id' },
-        kioskAccess: {
-          kiosk: ['hall-id'],
-        },
       },
     ])
     expect(manager.assignmentsChanged()).toBe(false)
@@ -251,65 +228,6 @@ describe('dashboardManagerComponent', () => {
 
     expect(manager.assignmentFor('guest')).toBe('kiosk-id')
     expect(manager.assignmentsChanged()).toBe(true)
-  })
-
-  describe('kiosk screens', () => {
-    it('counts a user\'s own dashboard and the ones they were allowed as theirs to open', async () => {
-      const manager = await open()
-      expect(manager.kioskAllowed('kiosk', 'kiosk-id')).toBe(true)
-      expect(manager.kioskAllowed('kiosk', 'hall-id')).toBe(true)
-      expect(manager.kioskAllowed('kiosk', 'default')).toBe(false)
-      expect(manager.kioskAllowed('guest', 'default')).toBe(true)
-    })
-
-    it('shows each dashboard\'s kiosk address under the ui\'s own base path', async () => {
-      const manager = await open()
-      expect(manager.kioskUrl(manager.dashboards()[2])).toBe(new URL('kiosk/hall', document.baseURI).href)
-    })
-
-    it('saves kiosk screens with the assignments, leaving out each user\'s own dashboard', async () => {
-      const manager = await open()
-      io.socket.respondTo('set-dashboard-assignments', { status: 'ok' })
-
-      manager.toggleKioskAccess('guest', 'hall-id')
-      // The kiosk user gets Hall as their own dashboard, so it needs no kiosk entry of its own
-      manager.setAssignment('kiosk', 'hall-id')
-      expect(manager.assignmentsChanged()).toBe(true)
-      await manager.saveAssignments()
-
-      expect(io.socket.payloadsFor('set-dashboard-assignments')).toEqual([
-        {
-          assignments: { kiosk: 'hall-id' },
-          kioskAccess: {
-            guest: ['hall-id'],
-          },
-        },
-      ])
-    })
-
-    it('counts a kiosk screen change as unsaved', async () => {
-      const manager = await open()
-      manager.toggleKioskAccess('guest', 'kiosk-id')
-      expect(manager.assignmentsChanged()).toBe(true)
-      manager.toggleKioskAccess('guest', 'kiosk-id')
-      expect(manager.assignmentsChanged()).toBe(false)
-    })
-
-    it('shows the address when it cannot be copied, as on plain http', async () => {
-      const manager = await open()
-      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
-      try {
-        await manager.copyKioskUrl(manager.dashboards()[1])
-      } finally {
-        if (clipboard) {
-          Object.defineProperty(navigator, 'clipboard', clipboard)
-        } else {
-          delete (navigator as any).clipboard
-        }
-      }
-      expect(toastr.at('info')[0].message).toBe(manager.kioskUrl(manager.dashboards()[1]))
-    })
   })
 
   it('always closes rather than dismisses, so the page refreshes', async () => {

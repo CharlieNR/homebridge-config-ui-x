@@ -45,16 +45,6 @@ export class StatusGateway {
     }
   }
 
-  // A kiosk screen: the dashboard in its URL, if this user may open it (see StatusService.getKioskDashboard)
-  @SubscribeMessage('get-kiosk-dashboard')
-  async getKioskDashboard(client, payload) {
-    try {
-      return await this.statusService.getKioskDashboard(getWsUser(client), payload)
-    } catch (e) {
-      return new WsException(e.message)
-    }
-  }
-
   // Only an admin can change a dashboard, create, rename or delete one, or choose who sees which
   @UseGuards(WsAdminGuard)
   @SubscribeMessage('set-dashboard-layout')

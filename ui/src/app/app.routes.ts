@@ -24,15 +24,21 @@ export const routes: Routes = [
     loadComponent: () => import('@/app/modules/setup-wizard/setup-wizard.component').then(m => m.SetupWizardComponent),
     canActivate: [setupWizardGuard],
   },
-  // Kiosk screens sit outside the layout: no sidebar or menus, just the dashboard. Signing in is required as for
-  // any page, and the login page brings the screen back to its kiosk URL afterwards.
   {
-    path: 'kiosk',
-    loadComponent: () => import('@/app/modules/kiosk/kiosk.component').then(m => m.KioskComponent),
-    canActivate: [authGuard],
+    // Pairing a tablet: public, the code (typed or from the QR link) is exchanged for the tablet's token
+    path: 'kiosk/pair',
+    loadComponent: () => import('@/app/modules/kiosk/kiosk-pair.component').then(m => m.KioskPairComponent),
   },
   {
-    path: 'kiosk/:slug',
+    // A paired tablet. Public: it signs in with its own token, never with a user session.
+    path: 'kiosk/device',
+    loadComponent: () => import('@/app/modules/kiosk/kiosk.component').then(m => m.KioskComponent),
+    data: { kioskDevice: true },
+  },
+  {
+    // Full-screen accessories for a wall or room tablet, scoped by the query params (rooms, categories, subcategories, labels).
+    // Outside the main layout, so no sidebar or navbar.
+    path: 'kiosk',
     loadComponent: () => import('@/app/modules/kiosk/kiosk.component').then(m => m.KioskComponent),
     canActivate: [authGuard],
   },

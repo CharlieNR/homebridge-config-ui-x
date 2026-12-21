@@ -1,6 +1,5 @@
 import { ChangeDetectionStrategy, Component, createEnvironmentInjector, DestroyRef, EnvironmentInjector, inject, OnDestroy, OnInit, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop'
-import { Router } from '@angular/router'
 import { NgbDropdown, NgbDropdownItem, NgbDropdownMenu, NgbDropdownToggle } from '@ng-bootstrap/ng-bootstrap/dropdown'
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap/modal'
 import { NgbTooltip } from '@ng-bootstrap/ng-bootstrap/tooltip'
@@ -14,17 +13,17 @@ import { NotificationService } from '@/app/core/communication/notification.servi
 import { listenUntilDestroyed } from '@/app/core/communication/socket-listener'
 import { IoNamespace, WsService } from '@/app/core/communication/ws.service'
 import { SpinnerComponent } from '@/app/core/components/spinner/spinner.component'
-import { DASHBOARD_MANAGER_MODAL_DATA, WIDGET_CONTROL_MODAL_DATA, WIDGET_VISIBILITY_MODAL_DATA } from '@/app/core/modal-data-tokens'
+import { DASHBOARD_MANAGER_MODAL_DATA, WIDGET_CONTROL_MODAL_DATA, WIDGET_REORDER_MODAL_DATA, WIDGET_VISIBILITY_MODAL_DATA } from '@/app/core/modal-data-tokens'
 import { HomebridgeStatusResponse } from '@/app/core/server.interfaces'
 import { SettingsService } from '@/app/core/ui/settings.service'
 import { TerminalNavigationGuardService } from '@/app/core/utilities/terminal-navigation-guard.service'
 import { CreditsComponent } from '@/app/modules/status/credits/credits.component'
 import { DashboardManagerComponent } from '@/app/modules/status/dashboard-manager/dashboard-manager.component'
-import { prepareDashboardWidgets } from '@/app/modules/status/dashboard-widgets'
-import { DashboardRef, DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID, kioskPath } from '@/app/modules/status/dashboards.interfaces'
+import { DashboardRef, DashboardsOverview, DashboardSummary, DEFAULT_DASHBOARD_ID } from '@/app/modules/status/dashboards.interfaces'
 import { WidgetControlComponent } from '@/app/modules/status/widget-control/widget-control.component'
+import { WidgetReorderComponent } from '@/app/modules/status/widget-reorder/widget-reorder.component'
 import { WidgetVisibilityComponent, WidgetVisibilityEntry } from '@/app/modules/status/widget-visibility/widget-visibility.component'
-import { WIDGETS_WITH_SETTINGS, WidgetsComponent } from '@/app/modules/status/widgets/widgets.component'
+import { AVAILABLE_WIDGETS, WIDGETS_WITH_SETTINGS, WidgetsComponent } from '@/app/modules/status/widgets/widgets.component'
 import { Widget } from '@/app/modules/status/widgets/widgets.interfaces'
 
 @Component({
@@ -53,7 +52,6 @@ export class StatusComponent implements OnInit, OnDestroy {
   private destroyRef = inject(DestroyRef)
   private injector = inject(EnvironmentInjector)
   private $auth = inject(AuthService)
-  private $router = inject(Router)
   private $modal = inject(NgbModal)
   private $navigationGuard = inject(TerminalNavigationGuardService)
   private $notification = inject(NotificationService)
@@ -61,7 +59,6 @@ export class StatusComponent implements OnInit, OnDestroy {
   private $toastr = inject(ToastrService)
   private $translate = inject(TranslateService)
   private $ws = inject(WsService)
-  private readonly isUnlocked = signal(false)
   private io!: IoNamespace
   // Flipped to true only once the layout has actually been applied (see
   // loadDashboardInit). Kept as a field — not a local in ngOnInit — so the
@@ -82,29 +79,14 @@ export class StatusComponent implements OnInit, OnDestroy {
   public readonly dashboard = signal<Widget[]>([])
   public readonly consoleStatus = signal<'up' | 'down'>('down')
   public currentYear!: number
+  // Dragging, the edit buttons and the widget cogs are only offered while unlocked
+  public readonly isUnlocked = signal(false)
   public readonly page = signal({
     mobile: (window.innerWidth < 1024),
-    showWidgetConfigure: (window.innerWidth < 576),
+    phone: (window.innerWidth < 576),
   })
 
   public widgetsWithSettings: readonly string[] = WIDGETS_WITH_SETTINGS
-
-  // Keyboard-driven widget reorder mode for screen-reader / keyboard-only users.
-  // The default gridster drag-and-drop is mouse-only; this provides a parallel
-  // listbox-based path: arrow keys move the selected widget, escape exits.
-  public readonly reorderMode = signal(false)
-  public readonly selectedReorderComponent = signal<string | null>(null)
-  public readonly actionLiveMessage = signal('')
-  // True only between entering reorder mode and the first keystroke — drives the
-  // aria-describedby that reads the keyboard instructions once on entry.
-  public readonly showReorderHelp = signal(false)
-  private actionTick = 0
-
-  public get reorderComponents(): string[] {
-    return this.dashboard()
-      .map(x => x?.component)
-      .filter((c): c is string => typeof c === 'string' && c.length > 0)
-  }
 
   public ngOnInit() {
     // Set page title (status page should only show instance name)
@@ -177,11 +159,6 @@ export class StatusComponent implements OnInit, OnDestroy {
   }
 
   public lockLayout() {
-    // Locking means "I'm done editing": if the user is mid-reorder, save the new
-    // order and return to the grid before locking.
-    if (this.reorderMode()) {
-      this.exitReorderMode(true, false)
-    }
     this.options = {
       ...this.options,
       draggable: { enabled: false },
@@ -189,6 +166,14 @@ export class StatusComponent implements OnInit, OnDestroy {
     }
     this.isUnlocked.set(false)
     this.setLayout(this.dashboard())
+  }
+
+  public toggleLock() {
+    if (this.isUnlocked()) {
+      this.lockLayout()
+    } else {
+      this.unlockLayout()
+    }
   }
 
   public unlockLayout() {
@@ -324,12 +309,9 @@ export class StatusComponent implements OnInit, OnDestroy {
     if (id === this.currentDashboard().id) {
       return
     }
-    if (this.reorderMode()) {
-      this.exitReorderMode(true, false)
-    }
     this.io.request('get-dashboard', { id }).subscribe({
-      next: (response: { id: string, name: string, slug?: string, layout: GridsterItemConfig[] }) => {
-        this.currentDashboard.set({ id: response.id, name: response.name, slug: response.slug })
+      next: (response: { id: string, name: string, layout: GridsterItemConfig[] }) => {
+        this.currentDashboard.set({ id: response.id, name: response.name })
         this.applyDashboardLayout(response.layout ?? [])
       },
       error: () => {
@@ -339,17 +321,6 @@ export class StatusComponent implements OnInit, OnDestroy {
         )
       },
     })
-  }
-
-  /**
-   * Show the dashboard on screen as a kiosk screen: full screen, no menus. An admin gets the dashboard they are
-   * looking at; anyone else their own, which is the only one they can see here.
-   */
-  public openKiosk(): void {
-    const slug = this.isAdmin
-      ? this.currentDashboard().slug
-      : undefined
-    void this.$router.navigateByUrl(kioskPath(slug))
   }
 
   public async manageDashboards(): Promise<void> {
@@ -379,7 +350,7 @@ export class StatusComponent implements OnInit, OnDestroy {
     const current = list.find(d => d.id === this.currentDashboard().id)
     if (current) {
       // It may have been renamed
-      this.currentDashboard.set({ id: current.id, name: current.name, slug: current.slug })
+      this.currentDashboard.set({ id: current.id, name: current.name })
     } else {
       // The dashboard on screen was deleted
       this.switchDashboard(DEFAULT_DASHBOARD_ID)
@@ -400,217 +371,59 @@ export class StatusComponent implements OnInit, OnDestroy {
     }
   }
 
-  public toggleReorderMode(): void {
-    if (!this.reorderMode()) {
-      this.enterReorderMode()
-    } else {
-      this.exitReorderMode(true, true)
-    }
-  }
+  /**
+   * Open the reorder modal. Saving it changes the order of the dashboard list
+   * and its mobileOrder - the order of the single-column phone layout. Desktop
+   * grid positions are left alone.
+   */
+  public async reorderWidgets(): Promise<void> {
+    const injector = createEnvironmentInjector([
+      {
+        provide: WIDGET_REORDER_MODAL_DATA,
+        useValue: {
+          widgets: this.dashboard()
+            .map(x => x?.component)
+            .filter((c): c is string => typeof c === 'string' && c.length > 0)
+            .map(component => ({
+              component,
+              name: this.getWidgetDisplayName(component),
+            })),
+        },
+      },
+    ], this.injector)
 
-  public setSelectedReorderComponent(component: string): void {
-    if (!this.reorderMode()) {
-      return
-    }
-    const list = this.reorderComponents
-    if (!list.includes(component)) {
-      return
-    }
-    this.selectedReorderComponent.set(component)
-  }
+    const ref = this.$modal.open(WidgetReorderComponent, {
+      size: 'lg',
+      backdrop: 'static',
+      injector,
+    })
 
-  public getReorderItemAriaLabel(component: string): string {
-    const name = this.getWidgetDisplayName(component)
-    const list = this.reorderComponents
-    const position = list.indexOf(component) + 1
-    const total = list.length || 1
-    return this.$translate.instant('status.reorder.item_label', { name, position, total })
+    try {
+      const order: string[] = await ref.result
+      const rank = (w: Widget) => {
+        const i = order.indexOf(w.component)
+        return i === -1
+          ? order.length
+          : i
+      }
+      const updated = [
+        ...this.dashboard(),
+      ].sort((a, b) => rank(a) - rank(b))
+      // Changed in place rather than copied: a new object would make the grid
+      // rebuild that widget, and a terminal widget would lose its session
+      updated.forEach((w, i) => {
+        w.mobileOrder = i
+      })
+      this.dashboard.set(updated)
+      void this.gridChangedEvent()
+    } catch {
+      // Modal dismissed, do nothing
+    }
   }
 
   public getWidgetSettingsAriaLabel(item: { component?: string }): string {
     const name = this.getWidgetDisplayName(item?.component || '')
     return this.$translate.instant('status.reorder.widget_settings', { name })
-  }
-
-  public onReorderKeydown(event: KeyboardEvent): void {
-    if (!this.reorderMode()) {
-      return
-    }
-
-    // The instructions only need to be read once, on entry.
-    if (this.showReorderHelp()) {
-      this.showReorderHelp.set(false)
-    }
-
-    let handled = true
-    switch (event.key) {
-      case 'Tab':
-        this.selectNext(event.shiftKey)
-        break
-      case 'ArrowUp':
-        this.moveSelectedBy(-1)
-        break
-      case 'ArrowDown':
-        this.moveSelectedBy(1)
-        break
-      case 'Home':
-      case 'ArrowLeft':
-        this.moveSelectedToEdge('top')
-        break
-      case 'End':
-      case 'ArrowRight':
-        this.moveSelectedToEdge('bottom')
-        break
-      case 'Escape':
-        this.exitReorderMode(true, true)
-        break
-      default:
-        handled = false
-    }
-
-    if (handled) {
-      event.preventDefault()
-      event.stopPropagation()
-    }
-  }
-
-  private enterReorderMode(): void {
-    const list = this.reorderComponents
-    this.reorderMode.set(true)
-    this.selectedReorderComponent.set(list[0] || null)
-    // Surface the keyboard instructions as the first widget's accessible
-    // description (see #reorder-instructions in the template). The screen reader
-    // reads them right after the widget name + position, so we can move focus
-    // immediately instead of racing a live-region announcement.
-    this.showReorderHelp.set(true)
-
-    const selected = this.selectedReorderComponent()
-    if (selected) {
-      // Defer one tick so the listbox has rendered before we focus into it.
-      setTimeout(() => {
-        if (this.reorderMode()) {
-          this.focusReorderItem(selected)
-        }
-      }, 0)
-    }
-  }
-
-  private exitReorderMode(apply: boolean, announce: boolean): void {
-    if (apply) {
-      void this.gridChangedEvent()
-    }
-    this.reorderMode.set(false)
-    this.selectedReorderComponent.set(null)
-    this.showReorderHelp.set(false)
-    if (announce) {
-      this.speakAction(this.$translate.instant('status.reorder.disabled'))
-    }
-    // Return focus to the toggle button so keyboard users don't lose their place
-    setTimeout(() => document.getElementById('reorder-toggle-button')?.focus(), 0)
-  }
-
-  private selectNext(prev: boolean): void {
-    const list = this.reorderComponents
-    if (!list.length) {
-      return
-    }
-    const current = this.selectedReorderComponent()
-    const idx = current && list.includes(current)
-      ? list.indexOf(current)
-      : 0
-    const nextIdx = prev
-      ? (idx - 1 + list.length) % list.length
-      : (idx + 1) % list.length
-    const next = list[nextIdx]
-    this.selectedReorderComponent.set(next)
-    setTimeout(() => this.focusReorderItem(next), 0)
-  }
-
-  private moveSelectedBy(delta: number): void {
-    const selected = this.selectedReorderComponent()
-    if (selected && this.moveComponent(selected, delta)) {
-      setTimeout(() => this.focusReorderItem(selected), 0)
-    }
-  }
-
-  /**
-   * Move a widget up (delta -1) or down (delta +1) in the order. Shared by the
-   * arrow-key handler and the per-row Up/Down buttons, so pointer and touch
-   * users can reorder too — not just keyboard. Returns true if a move happened.
-   */
-  public moveComponent(component: string, delta: number): boolean {
-    const list = this.reorderComponents
-    if (!list.includes(component)) {
-      return false
-    }
-    const target = list.indexOf(component) + delta
-    if (target < 0 || target >= list.length) {
-      return false
-    }
-
-    this.selectedReorderComponent.set(component)
-    this.reorderTo(component, target)
-    this.speakAction(this.$translate.instant('status.reorder.moved', {
-      name: this.getWidgetDisplayName(component),
-      position: target + 1,
-      total: list.length,
-    }))
-    return true
-  }
-
-  private moveSelectedToEdge(edge: 'top' | 'bottom'): void {
-    const list = this.reorderComponents
-    const selected = this.selectedReorderComponent()
-    if (!selected || !list.includes(selected)) {
-      return
-    }
-    const target = edge === 'top'
-      ? 0
-      : list.length - 1
-    this.reorderTo(selected, target)
-
-    const name = this.getWidgetDisplayName(selected)
-    const edgeLabel = this.$translate.instant(edge === 'top'
-      ? 'status.reorder.edge_top'
-      : 'status.reorder.edge_bottom')
-    this.speakAction(this.$translate.instant('status.reorder.moved_to_edge', {
-      name,
-      edge: edgeLabel,
-      position: target + 1,
-      total: list.length,
-    }))
-    setTimeout(() => this.focusReorderItem(selected), 0)
-  }
-
-  private reorderTo(component: string, targetIdx: number): void {
-    const current = [
-      ...this.dashboard(),
-    ]
-    const fromIdx = current.findIndex(x => x?.component === component)
-    if (fromIdx < 0) {
-      return
-    }
-    const [item] = current.splice(fromIdx, 1)
-    current.splice(targetIdx, 0, item)
-    // Keep mobileOrder in sync so the rendered grid matches the list order
-    current.forEach((w, i) => {
-      w.mobileOrder = i
-    })
-    this.dashboard.set(current)
-  }
-
-  private focusReorderItem(component: string): void {
-    const el = document.getElementById(`reorder-item-${component}`)
-    if (el) {
-      el.focus()
-    }
-  }
-
-  private speakAction(message: string): void {
-    // Zero-width-space trick to force the live region to re-announce when the
-    // same message is set twice in a row
-    this.actionTick = (this.actionTick + 1) % 10
-    this.actionLiveMessage.set(`${message}${'​'.repeat(this.actionTick)}`)
   }
 
   public getWidgetDisplayName(component: string): string {
@@ -673,7 +486,6 @@ export class StatusComponent implements OnInit, OnDestroy {
         this.currentDashboard.set({
           id: response?.dashboard?.id ?? DEFAULT_DASHBOARD_ID,
           name: response?.dashboard?.name ?? '',
-          slug: response?.dashboard?.slug,
         })
         this.applyDashboardLayout(response?.layout ?? [])
         if (this.isAdmin) {
@@ -724,12 +536,39 @@ export class StatusComponent implements OnInit, OnDestroy {
       return this.resetLayout()
     }
 
-    const { widgets, migrated: saveNeeded } = prepareDashboardWidgets(layout, {
-      isAdmin: !!this.isAdmin,
-      matterSupported: this.isMatterSupported,
-      accessoriesEnabled: !!this.$settings.env.enableAccessories,
-    })
-    this.setLayout(widgets)
+    let saveNeeded = false
+    this.setLayout(layout.map((item: GridsterItemConfig) => {
+      // Renamed between v4.68.0 and v4.69.0
+      if (item.component === 'HomebridgeStatusWidgetComponent') {
+        item.component = 'UpdateInfoWidgetComponent'
+        saveNeeded = true
+      } else if (item.component === 'ChildBridgeWidgetComponent') {
+        item.component = 'BridgesWidgetComponent'
+        saveNeeded = true
+      }
+
+      // Hide terminal for non-admin users
+      if (item.component === 'TerminalWidgetComponent' && !this.isAdmin) {
+        return null
+      }
+
+      // Hide matter qr code if not supported
+      if (item.component === 'MatterQrcodeWidgetComponent' && !this.isMatterSupported) {
+        return null
+      }
+
+      // Hide items not in the list of available widgets
+      if (!AVAILABLE_WIDGETS.includes(item.component)) {
+        return null
+      }
+
+      // If accessory control is disabled (insecure mode is disabled), hide the accessories widget
+      if (item.component === 'AccessoriesWidgetComponent' && !this.$settings.env.enableAccessories) {
+        return null
+      }
+
+      return item
+    }).filter(Boolean))
 
     if (saveNeeded) {
       void this.gridChangedEvent()
@@ -775,7 +614,7 @@ export class StatusComponent implements OnInit, OnDestroy {
     _item.$resizeEvent.next('resize')
     this.page.set({
       mobile: (window.innerWidth < 1024),
-      showWidgetConfigure: (window.innerWidth < 576),
+      phone: (window.innerWidth < 576),
     })
   }
 

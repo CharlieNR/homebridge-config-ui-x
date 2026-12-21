@@ -41,22 +41,11 @@ export interface HomebridgeStatsResponse {
  */
 export const DEFAULT_DASHBOARD_ID = 'default'
 
-/** The kiosk URL of the default dashboard: `/kiosk/default` */
-export const DEFAULT_DASHBOARD_SLUG = 'default'
-
-/** What a kiosk URL part may hold: lower-case letters, digits and single hyphens */
-export const RE_DASHBOARD_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-
 export type DashboardLayout = Record<string, unknown>[]
 
 export interface DashboardProfile {
   id: string
   name: string
-  /**
-   * The dashboard's part of its kiosk URL (`/kiosk/<slug>`). Set once when it is created, so renaming a dashboard
-   * does not break the screens already pointed at it.
-   */
-  slug: string
   layout: DashboardLayout
 }
 
@@ -64,22 +53,11 @@ export interface DashboardProfilesFile {
   dashboards: DashboardProfile[]
   /** username → dashboard id */
   assignments: Record<string, string>
-  /** username → the other dashboards that user may open as a kiosk screen, besides their own */
-  kioskAccess: Record<string, string[]>
-}
-
-/** One dashboard with its widgets, as a page shows it */
-export interface DashboardView {
-  id: string
-  name: string
-  slug: string
-  layout: DashboardLayout
 }
 
 export interface DashboardSummary {
   id: string
   name: string
-  slug: string
   widgets: number
 }
 
@@ -87,5 +65,4 @@ export interface DashboardsOverview {
   defaultId: string
   dashboards: DashboardSummary[]
   assignments: Record<string, string>
-  kioskAccess: Record<string, string[]>
 }
