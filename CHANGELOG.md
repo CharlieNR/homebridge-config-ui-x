@@ -8,11 +8,13 @@ All notable changes to `homebridge-config-ui-x` will be documented in this file.
 
 - 🖥️ Admins can make several dashboards, such as one for guests and one for a wall-mounted screen, and choose which dashboard each user sees
 - ♾️ A user can be set to never sign out; turning it off, changing their password or logging out of all devices still signs them out everywhere
+- ☑️ The accessories tab can select many accessories to move or hide at once, and show them as a compact list
 
 ### UI Changes
 
 - feat(status): let admins make several dashboards and assign one to each user
 - feat(users): let a user stay signed in until they sign out or the session is revoked
+- feat(accessories): select many accessories to move or hide at once, and a list view
 
 ### Homebridge Dependencies
 
