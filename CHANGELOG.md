@@ -15,6 +15,7 @@ All notable changes to `homebridge-config-ui-x` will be documented in this file.
 - feat(status): let admins make several dashboards and assign one to each user
 - feat(users): let a user stay signed in until they sign out or the session is revoked
 - feat(accessories): select many accessories to move or hide at once, and a list view
+- fix(auth): sign a browser out as soon as the server ends its sessions, such as after log out of all devices
 
 ### Homebridge Dependencies
 
