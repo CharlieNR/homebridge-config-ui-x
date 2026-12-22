@@ -109,6 +109,7 @@ export function fakeSocket(connected = true): FakeSocket {
       socket.connected = false
       return socket
     }),
+    connect: vi.fn(() => socket),
     emit: vi.fn((event: string, ...args: any[]) => {
       emitted.push({ event, args })
       const ack = args.at(-1)
